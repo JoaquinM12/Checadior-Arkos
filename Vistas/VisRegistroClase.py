@@ -55,7 +55,7 @@ class VisRegistroClase(QDialog):
             "Registro de clase - ARKOS"
         )
 
-        self.setMinimumSize(650, 650)
+        self.setMinimumSize(560, 460)
 
         self.setStyleSheet("""
             QDialog {
@@ -233,7 +233,7 @@ class VisRegistroClase(QDialog):
         # TEMAS
 
         lbl_temas = QLabel(
-            "TEMAS QUE SE IMPARTIRÁN EN ESTA CLASE"
+            "TEMAS QUE SE IMPARTIRÁN EN ESTA CLASE (OPCIONAL)"
         )
 
         lbl_temas.setStyleSheet("""
@@ -246,7 +246,7 @@ class VisRegistroClase(QDialog):
         self.txt_temas = QTextEdit()
 
         self.txt_temas.setPlaceholderText(
-            "Escribe los temas que impartirás en esta clase...\n\n"
+            "Si lo deseas, escribe los temas que impartirás...\n\n"
             "Ejemplo:\n"
             "1. Introducción al tema.\n"
             "2. Desarrollo de conceptos.\n"
@@ -278,7 +278,7 @@ class VisRegistroClase(QDialog):
         """)
 
         self.btn_guardar = QPushButton(
-            "GUARDAR TEMAS Y ASISTENCIA"
+            "GUARDAR ASISTENCIA"
         )
 
         self.btn_guardar.setStyleSheet("""
@@ -318,16 +318,6 @@ class VisRegistroClase(QDialog):
 
         temas = self.txt_temas.toPlainText().strip()
 
-        if not temas:
-
-            QMessageBox.warning(
-                self,
-                "Temas pendientes",
-                "Debes escribir los temas de la clase."
-            )
-
-            return
-
         self.btn_guardar.setEnabled(False)
 
         self.btn_cancelar.setEnabled(False)
@@ -345,12 +335,19 @@ class VisRegistroClase(QDialog):
 
             self.registro_guardado = True
 
+            mensaje = (
+                "Los temas y la asistencia se guardaron correctamente "
+                "en MySQL."
+                if temas
+                else "La asistencia se guardó correctamente en MySQL. "
+                "Puedes agregar los temas después en observaciones."
+            )
+
             QMessageBox.information(
                 self,
                 "Registro completado",
                 (
-                    "Los temas y la asistencia se guardaron "
-                    "correctamente en MySQL.\n\n"
+                    f"{mensaje}\n\n"
                     f"Folio de asistencia: {id_clase}"
                 )
             )

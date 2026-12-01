@@ -43,12 +43,15 @@ from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 
 from Configuracion.ConexionMySQL import obtener_conexion
+from Configuracion.Rutas import ruta_datos_locales
+from Estilos.SeleccionTablas import aplicar_seleccion_tabla
 from Servicios.ServicioUsuarios import (
     ROLES,
     listar_usuarios,
     guardar_usuario,
     establecer_estado_usuario,
 )
+from Servicios.ServicioAuditoria import listar_cambios, registrar_cambio
 
 
 class VisConfiguracion(QWidget):
@@ -56,11 +59,18 @@ class VisConfiguracion(QWidget):
     volver_solicitado = Signal()
 
     RUTA_PROYECTO = Path(__file__).resolve().parent.parent
-    RUTA_DATOS = RUTA_PROYECTO / "DatosLocales"
+    RUTA_DATOS = ruta_datos_locales()
     RUTA_RESPALDOS = RUTA_DATOS / "Respaldos"
     RUTA_CONFIGURACION = RUTA_DATOS / "configuracion.json"
 
     VERSION = "1.0"
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "panel_navegacion"):
+            self.panel_navegacion.setFixedWidth(
+                190 if self.width() < 900 else 238
+            )
 
     RESOLUCIONES = {
         "640x480": (640, 480),
@@ -414,6 +424,10 @@ class VisConfiguracion(QWidget):
             archivo_temporal.replace(self.RUTA_CONFIGURACION)
 
             self.configuracion = datos
+            registrar_cambio(
+                "ACTUALIZAR", "Configuración", None,
+                "Se guardaron preferencias de tolerancia, cámara y resolución"
+            )
 
             QMessageBox.information(
                 self,
@@ -550,6 +564,7 @@ class VisConfiguracion(QWidget):
         cuerpo.setSpacing(18)
 
         panel = QFrame()
+        self.panel_navegacion = panel
         panel.setObjectName("panelNavegacion")
         panel.setFixedWidth(238)
 
@@ -587,7 +602,8 @@ class VisConfiguracion(QWidget):
             "▤   Base de datos",
             "⚙   Administración",
             "♙   Usuarios",
-            "▣   Respaldos"
+            "▣   Respaldos",
+            "◷   Auditoría"
         ]
 
         self.navegacion.addItems(opciones)
@@ -616,6 +632,7 @@ class VisConfiguracion(QWidget):
         self.paginas.addWidget(self.crear_pestana_administracion())
         self.paginas.addWidget(self.crear_pestana_usuarios())
         self.paginas.addWidget(self.crear_pestana_respaldos())
+        self.paginas.addWidget(self.crear_pestana_auditoria())
 
         contenido_layout.addWidget(self.paginas)
 
@@ -624,10 +641,15 @@ class VisConfiguracion(QWidget):
         principal.addLayout(cuerpo, 1)
 
         self.navegacion.currentRowChanged.connect(
-            self.paginas.setCurrentIndex
+            self._cambiar_pestana_configuracion
         )
 
         self.navegacion.setCurrentRow(0)
+
+    def _cambiar_pestana_configuracion(self, indice):
+        self.paginas.setCurrentIndex(indice)
+        if indice == 6:
+            self.cargar_auditoria()
 
     # ======================================================
     # PESTAÑA GENERAL
@@ -941,6 +963,7 @@ class VisConfiguracion(QWidget):
         self.tabla_bd.setEditTriggers(
             QAbstractItemView.NoEditTriggers
         )
+        aplicar_seleccion_tabla(self.tabla_bd)
 
         self.tabla_bd.setSelectionBehavior(
             QAbstractItemView.SelectRows
@@ -1081,6 +1104,7 @@ class VisConfiguracion(QWidget):
         self.tabla_usuarios.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.tabla_usuarios.setSelectionMode(QAbstractItemView.SingleSelection)
         self.tabla_usuarios.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        aplicar_seleccion_tabla(self.tabla_usuarios)
         self.tabla_usuarios.setAlternatingRowColors(True)
         self.tabla_usuarios.verticalHeader().setVisible(False)
         self.tabla_usuarios.horizontalHeader().setSectionResizeMode(
@@ -1132,6 +1156,81 @@ class VisConfiguracion(QWidget):
         layout.addStretch()
         self.cargar_usuarios()
         return pagina
+
+    def crear_pestana_auditoria(self):
+        pagina, layout = self.crear_pagina_scroll()
+        titulo = QLabel("Registro de cambios administrativos")
+        titulo.setObjectName("tituloSeccion")
+        descripcion = QLabel(
+            "Consulta quién realizó cada cambio administrativo y cuándo. "
+            "No se guardan contraseñas ni datos biométricos en este historial."
+        )
+        descripcion.setObjectName("descripcion")
+        descripcion.setWordWrap(True)
+        layout.addWidget(titulo)
+        layout.addWidget(descripcion)
+
+        tarjeta, tarjeta_layout = self.crear_tarjeta(
+            "Actividad reciente",
+            "Se muestran hasta 500 cambios, del más reciente al más antiguo."
+        )
+        self.lbl_estado_auditoria = QLabel("Cargando actividad...")
+        self.lbl_estado_auditoria.setObjectName("estado")
+        self.lbl_estado_auditoria.setWordWrap(True)
+        self.tabla_auditoria = QTableWidget(0, 7)
+        self.tabla_auditoria.setHorizontalHeaderLabels((
+            "Fecha", "Usuario", "Rol", "Acción", "Elemento", "ID", "Detalle"
+        ))
+        self.tabla_auditoria.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tabla_auditoria.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tabla_auditoria.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tabla_auditoria.setAlternatingRowColors(True)
+        self.tabla_auditoria.verticalHeader().setVisible(False)
+        for columna in range(7):
+            self.tabla_auditoria.horizontalHeader().setSectionResizeMode(
+                columna, QHeaderView.ResizeToContents
+            )
+        self.tabla_auditoria.horizontalHeader().setSectionResizeMode(
+            6, QHeaderView.Stretch
+        )
+        self.tabla_auditoria.setMinimumHeight(300)
+        self.btn_actualizar_auditoria = QPushButton("ACTUALIZAR HISTORIAL")
+        self.btn_actualizar_auditoria.setObjectName("secundario")
+        self.btn_actualizar_auditoria.clicked.connect(self.cargar_auditoria)
+        tarjeta_layout.addWidget(self.lbl_estado_auditoria)
+        tarjeta_layout.addWidget(self.tabla_auditoria)
+        tarjeta_layout.addWidget(self.btn_actualizar_auditoria)
+        layout.addWidget(tarjeta)
+        layout.addStretch()
+        return pagina
+
+    def cargar_auditoria(self):
+        if not hasattr(self, "tabla_auditoria"):
+            return
+        try:
+            registros = listar_cambios()
+            self.tabla_auditoria.setRowCount(len(registros))
+            for fila, registro in enumerate(registros):
+                valores = (
+                    registro.get("fecha"), registro.get("usuario"),
+                    registro.get("rol"), registro.get("accion"),
+                    registro.get("entidad"), registro.get("id_entidad"),
+                    registro.get("detalle"),
+                )
+                for columna, valor in enumerate(valores):
+                    if isinstance(valor, datetime):
+                        valor = valor.strftime("%d/%m/%Y %H:%M:%S")
+                    self.tabla_auditoria.setItem(
+                        fila, columna, QTableWidgetItem(str(valor or "—"))
+                    )
+            self.lbl_estado_auditoria.setText(
+                f"{len(registros)} cambio(s) recientes."
+            )
+        except Exception as error:
+            self.tabla_auditoria.setRowCount(0)
+            self.lbl_estado_auditoria.setText(
+                f"No se pudo consultar la auditoría: {error}"
+            )
 
     def cargar_usuarios(self):
         if not hasattr(self, "tabla_usuarios"):
@@ -1254,8 +1353,9 @@ class VisConfiguracion(QWidget):
         titulo.setObjectName("tituloSeccion")
 
         descripcion = QLabel(
-            "Genera copias de seguridad de las tablas y registros "
-            "almacenados en la base de datos MySQL."
+            "Se crea automáticamente un respaldo local al iniciar sesión "
+            "como Administrador, como máximo una vez al día. Se conservan "
+            "los 30 respaldos automáticos más recientes; los manuales no se borran."
         )
 
         descripcion.setObjectName("descripcion")
@@ -1320,6 +1420,7 @@ class VisConfiguracion(QWidget):
         self.tabla_respaldos.setEditTriggers(
             QAbstractItemView.NoEditTriggers
         )
+        aplicar_seleccion_tabla(self.tabla_respaldos)
 
         self.tabla_respaldos.setSelectionBehavior(
             QAbstractItemView.SelectRows
@@ -2007,6 +2108,11 @@ class VisConfiguracion(QWidget):
                 f"Respaldo creado correctamente: {nombre_archivo}"
             )
 
+            registrar_cambio(
+                "CREAR RESPALDO", "Base de datos", nombre_archivo,
+                f"Respaldo manual de {nombre_bd}"
+            )
+
             self.barra_respaldo.setValue(100)
 
             self.actualizar_historial_respaldos()
@@ -2320,6 +2426,11 @@ class VisConfiguracion(QWidget):
                 f"Respaldo restaurado: {archivo.name}"
             )
 
+            registrar_cambio(
+                "RESTAURAR RESPALDO", "Base de datos", archivo.name,
+                "Se restauró un respaldo desde Configuración"
+            )
+
             self.barra_respaldo.setValue(100)
 
             self.consultar_tablas_bd()
@@ -2397,6 +2508,11 @@ class VisConfiguracion(QWidget):
         try:
 
             archivo.unlink()
+
+            registrar_cambio(
+                "ELIMINAR RESPALDO", "Base de datos", archivo.name,
+                "Archivo de respaldo local eliminado"
+            )
 
             self.actualizar_historial_respaldos()
 

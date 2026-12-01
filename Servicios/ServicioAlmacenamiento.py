@@ -5,6 +5,8 @@ import json
 import shutil
 
 from Configuracion.ConexionMySQL import obtener_conexion
+from Configuracion.Rutas import ruta_datos_locales
+from Servicios.ServicioAuditoria import registrar_cambio
 
 
 # ==========================================================
@@ -13,8 +15,7 @@ from Configuracion.ConexionMySQL import obtener_conexion
 
 TABLA_MAESTROS = "tblMaestros"
 
-RUTA_PROYECTO = Path(__file__).resolve().parent.parent
-RUTA_DATOS = RUTA_PROYECTO / "DatosLocales"
+RUTA_DATOS = ruta_datos_locales()
 RUTA_ARCHIVO_MAESTROS = RUTA_DATOS / "maestros.json"
 
 
@@ -245,6 +246,11 @@ def guardar_maestros(maestros):
 
         conexion.commit()
 
+        registrar_cambio(
+            "IMPORTAR", "Maestro", None,
+            f"Importación de {len(maestros)} registro(s)"
+        )
+
         print(
             "Maestros guardados correctamente en MySQL."
         )
@@ -349,6 +355,11 @@ def registrar_maestro(nombre, apellidos):
         numero = cursor.lastrowid
 
         conexion.commit()
+
+        registrar_cambio(
+            "CREAR", "Maestro", convertir_numero_a_id(numero),
+            f"{nombre} {apellidos}"
+        )
 
         identificador = convertir_numero_a_id(
             numero
@@ -477,6 +488,11 @@ def actualizar_maestro(
 
         conexion.commit()
 
+        registrar_cambio(
+            "ACTUALIZAR", "Maestro", id_maestro,
+            f"{nombre} {apellidos} · estado {estado}"
+        )
+
         maestro = convertir_registro_maestro(
             registro
         )
@@ -549,6 +565,8 @@ def eliminar_maestro(id_maestro):
             (numero,)
         )
         conexion.commit()
+
+        registrar_cambio("ELIMINAR", "Maestro", id_texto, "Maestro eliminado")
 
     except Exception:
         conexion.rollback()

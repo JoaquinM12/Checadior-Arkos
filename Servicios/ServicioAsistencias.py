@@ -6,7 +6,110 @@
 # ==========================================================
 
 from Configuracion.ConexionMySQL import obtener_conexion
+from Servicios.ServicioAuditoria import registrar_cambio
 from datetime import date, datetime, timedelta
+import re
+
+
+def cargar_retardos(fecha_inicio=None, fecha_fin=None):
+    """Consulta retardos reales y calcula su demora en minutos."""
+
+    conexion = obtener_conexion()
+    if conexion is None:
+        raise ConnectionError("No fue posible conectar con MySQL.")
+
+    cursor = None
+    try:
+        cursor = conexion.cursor(dictionary=True)
+        consulta = """
+            SELECT ci.id_clase, ci.id_maestro, ci.id_horario,
+                   ci.fecha, ci.hora_asistencia, ci.observaciones,
+                   m.nombre, m.apellido, ma.nombre AS materia, ma.carrera,
+                   ma.cuatrimestre, h.hora_inicio, h.turno
+            FROM tblClasesImpartidas ci
+            INNER JOIN tblMaestros m ON ci.id_maestro = m.id_maestro
+            INNER JOIN tblHorarios h ON ci.id_horario = h.id_horario
+            INNER JOIN tblMaterias ma ON h.id_materia = ma.id_materia
+            WHERE ci.estado = 'RETARDO'
+        """
+        parametros = []
+        if fecha_inicio:
+            consulta += " AND ci.fecha >= %s"
+            parametros.append(fecha_inicio)
+        if fecha_fin:
+            consulta += " AND ci.fecha < DATE_ADD(%s, INTERVAL 1 DAY)"
+            parametros.append(fecha_fin)
+        consulta += " ORDER BY ci.fecha DESC"
+        cursor.execute(consulta, parametros)
+        registros = cursor.fetchall()
+
+        for registro in registros:
+            observaciones = str(registro.get("observaciones") or "")
+            manual = re.search(r"Retardo manual:\s*(\d+)\s*minutos?", observaciones, re.I)
+            if manual:
+                minutos = int(manual.group(1))
+            else:
+                hora_real = registro.get("hora_asistencia")
+                hora_inicio = registro.get("hora_inicio")
+                if isinstance(hora_real, datetime):
+                    hora_real = hora_real.time()
+                if isinstance(hora_inicio, timedelta):
+                    segundos = int(hora_inicio.total_seconds())
+                    hora_inicio = (datetime.min + timedelta(seconds=segundos)).time()
+                elif isinstance(hora_inicio, str):
+                    texto_hora = hora_inicio.strip()
+                    try:
+                        hora_inicio = datetime.strptime(texto_hora, "%H:%M:%S").time()
+                    except ValueError:
+                        hora_inicio = datetime.strptime(texto_hora, "%H:%M").time()
+                minutos = max(0, int((
+                    datetime.combine(date.min, hora_real)
+                    - datetime.combine(date.min, hora_inicio)
+                ).total_seconds() // 60)) if hora_real and hora_inicio else 0
+            registro["minutos_retardo"] = minutos
+        return registros
+    finally:
+        if cursor:
+            cursor.close()
+        conexion.close()
+
+
+def cargar_faltas(fecha_inicio=None, fecha_fin=None):
+    """Consulta faltas justificadas y no justificadas con datos de la clase."""
+
+    conexion = obtener_conexion()
+    if conexion is None:
+        raise ConnectionError("No fue posible conectar con MySQL.")
+
+    cursor = None
+    try:
+        cursor = conexion.cursor(dictionary=True)
+        consulta = """
+            SELECT f.id_falta, f.id_maestro, f.id_horario,
+                   f.fecha, f.tipo, f.maestro_cubrio,
+                   f.observaciones, m.nombre, m.apellido,
+                   ma.nombre AS materia, ma.carrera, ma.cuatrimestre,
+                   h.hora_inicio, h.hora_fin, h.turno
+            FROM tblFaltas f
+            INNER JOIN tblMaestros m ON f.id_maestro = m.id_maestro
+            INNER JOIN tblHorarios h ON f.id_horario = h.id_horario
+            INNER JOIN tblMaterias ma ON h.id_materia = ma.id_materia
+            WHERE 1 = 1
+        """
+        parametros = []
+        if fecha_inicio:
+            consulta += " AND f.fecha >= %s"
+            parametros.append(fecha_inicio)
+        if fecha_fin:
+            consulta += " AND f.fecha < DATE_ADD(%s, INTERVAL 1 DAY)"
+            parametros.append(fecha_fin)
+        consulta += " ORDER BY f.fecha DESC"
+        cursor.execute(consulta, parametros)
+        return cursor.fetchall()
+    finally:
+        if cursor:
+            cursor.close()
+        conexion.close()
 
 
 def cargar_control_diario(fecha):
@@ -183,6 +286,10 @@ def registrar_asistencia_manual(
         )
         id_clase = cursor.lastrowid
         conexion.commit()
+        registrar_cambio(
+            "ASISTENCIA MANUAL", "Asistencia", id_clase,
+            f"Maestro {id_maestro} · horario {id_horario} · estado {estado}"
+        )
         return id_clase
     except Exception:
         conexion.rollback()
@@ -294,6 +401,11 @@ def registrar_falta_manual(
         )
         id_falta = cursor.lastrowid
         conexion.commit()
+        registrar_cambio(
+            "REGISTRAR FALTA", "Falta", id_falta,
+            f"Maestro {id_maestro} · horario {id_horario} · tipo {tipo}"
+            + (" · suplente registrado" if maestro_cubrio else "")
+        )
         return id_falta
     except Exception:
         conexion.rollback()
@@ -486,6 +598,12 @@ def actualizar_asistencia(
         conexion.commit()
         actualizado = cursor.rowcount > 0
 
+        if actualizado:
+            registrar_cambio(
+                "ACTUALIZAR", "Asistencia", id_clase,
+                f"Estado {estado} · hora y observaciones actualizadas"
+            )
+
         cursor.close()
 
         return actualizado
@@ -523,6 +641,9 @@ def eliminar_asistencia(id_clase):
 
         conexion.commit()
         eliminado = cursor.rowcount > 0
+
+        if eliminado:
+            registrar_cambio("ELIMINAR", "Asistencia", id_clase)
 
         cursor.close()
 

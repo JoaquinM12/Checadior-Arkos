@@ -1,0 +1,9 @@
+# Dependencias directas usadas al generar el ejecutable de Windows.
+PySide6==6.12.0
+opencv-contrib-python==4.11.0.86
+numpy==1.26.4
+onnxruntime==1.31.1
+mediapipe==0.10.21
+mysql-connector-python==26.10.0
+firebase-admin==7.7.0
+PyInstaller==6.22.3

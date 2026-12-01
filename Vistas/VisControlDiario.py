@@ -4,9 +4,9 @@
 # Seguimiento diario de clases y asistencias
 # ==========================================================
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from PySide6.QtCore import Qt, QDate
+from PySide6.QtCore import Qt, QDate, QThread, Signal, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QWidget,
@@ -34,6 +34,22 @@ from Servicios.ServicioAsistencias import (
     registrar_asistencia_manual as guardar_asistencia_manual,
     registrar_falta_manual as guardar_falta_manual,
 )
+from Estilos.SeleccionTablas import aplicar_seleccion_tabla
+from Vistas.Notificaciones import Notificaciones
+
+
+class TrabajadorControlDiario(QThread):
+    terminado = Signal(object, object, object)
+
+    def __init__(self, fecha, parent=None):
+        super().__init__(parent)
+        self.fecha = fecha
+
+    def run(self):
+        try:
+            self.terminado.emit(self.fecha, cargar_control_diario(self.fecha), None)
+        except Exception as error:
+            self.terminado.emit(self.fecha, None, str(error))
 
 
 CUATRIMESTRES_ROMANOS = {
@@ -66,7 +82,15 @@ class VisControlDiario(QWidget):
     def __init__(self):
         super().__init__()
         self.registros = []
+        self.solo_lectura = False
+        self._trabajador_carga = None
+        self._fecha_en_cola = None
+        self._avisos_mostrados = set()
         self.crear_interfaz()
+        self.timer_pendientes = QTimer(self)
+        self.timer_pendientes.setInterval(90_000)
+        self.timer_pendientes.timeout.connect(self.revisar_pendientes)
+        self.timer_pendientes.start()
 
     def crear_interfaz(self):
         self.setStyleSheet("""
@@ -260,7 +284,18 @@ class VisControlDiario(QWidget):
         controles.addWidget(self.btn_actualizar)
         panel_layout.addLayout(controles)
 
+        self.lbl_aviso_pendientes = QLabel(
+            "Las clases vencidas sin registro aparecerán aquí."
+        )
+        self.lbl_aviso_pendientes.setWordWrap(True)
+        self.lbl_aviso_pendientes.setStyleSheet(
+            "padding: 9px 12px; border-radius: 7px; color: #475569; "
+            "background: #F1F5F9; font-weight: 600;"
+        )
+        panel_layout.addWidget(self.lbl_aviso_pendientes)
+
         self.tabla = QTableWidget(0, 8)
+        aplicar_seleccion_tabla(self.tabla)
         self.tabla.setHorizontalHeaderLabels((
             "Maestro", "Materia", "Carrera", "Cuatrimestre",
             "Horario", "Estado", "Hora de asistencia", "Motivo / suplente"
@@ -360,20 +395,100 @@ class VisControlDiario(QWidget):
 
     def cargar_datos(self, *_):
         fecha = datetime.strptime(
-            self.fecha.date().toString("yyyy-MM-dd"),
-            "%Y-%m-%d"
+            self.fecha.date().toString("yyyy-MM-dd"), "%Y-%m-%d"
         ).date()
+        if self._trabajador_carga is not None and self._trabajador_carga.isRunning():
+            self._fecha_en_cola = fecha
+            return
+        self.btn_actualizar.setEnabled(False)
+        self.btn_actualizar.setText("Consultando...")
+        self._trabajador_carga = TrabajadorControlDiario(fecha, self)
+        self._trabajador_carga.terminado.connect(self._carga_terminada)
+        self._trabajador_carga.finished.connect(self._procesar_fecha_en_cola)
+        self._trabajador_carga.start()
 
-        try:
-            registros = cargar_control_diario(fecha)
-        except Exception as error:
+    def _carga_terminada(self, fecha, registros, error):
+        self.btn_actualizar.setEnabled(True)
+        self.btn_actualizar.setText("Actualizar lista")
+        if error:
             QMessageBox.critical(
                 self,
                 "Error al cargar el control diario",
                 f"No fue posible consultar las clases del día:\n{error}"
             )
+        else:
+            self.aplicar_datos_cargados(fecha, registros)
+    def _procesar_fecha_en_cola(self):
+        fecha = self._trabajador_carga.fecha
+        fecha_pendiente = self._fecha_en_cola
+        self._fecha_en_cola = None
+        if fecha_pendiente is not None and fecha_pendiente != fecha:
+            ya_seleccionada = self.fecha.date() == QDate(
+                fecha_pendiente.year, fecha_pendiente.month, fecha_pendiente.day
+            )
+            self.fecha.setDate(QDate(fecha_pendiente.year, fecha_pendiente.month, fecha_pendiente.day))
+            if ya_seleccionada:
+                self.cargar_datos()
+
+    def revisar_pendientes(self):
+        if not self.isVisible() or self.fecha.date() != QDate.currentDate():
+            return
+        self.cargar_datos()
+
+    def _actualizar_aviso_pendientes(self, fecha, registros):
+        ahora = datetime.now()
+        vencidas = []
+        for registro in registros:
+            if registro.get("asistencia_id") is not None or registro.get("id_falta") is not None:
+                continue
+            try:
+                hora_fin = self.convertir_hora(registro.get("hora_fin"))
+            except (ValueError, TypeError):
+                continue
+            fin_clase = datetime.combine(fecha, hora_fin) + timedelta(minutes=5)
+            if fecha == ahora.date() and ahora >= fin_clase:
+                vencidas.append(registro)
+
+        if not vencidas:
+            self.lbl_aviso_pendientes.setText(
+                "Sin clases vencidas pendientes de registrar."
+            )
+            self.lbl_aviso_pendientes.setStyleSheet(
+                "padding: 9px 12px; border-radius: 7px; color: #166534; "
+                "background: #ECFDF3; font-weight: 600;"
+            )
             return
 
+        resumen = ", ".join(
+            f"{fila.get('maestro', 'Maestro')} · {fila.get('materia', 'Clase')}"
+            for fila in vencidas[:3]
+        )
+        extra = f" y {len(vencidas) - 3} más" if len(vencidas) > 3 else ""
+        self.lbl_aviso_pendientes.setText(
+            f"Hay {len(vencidas)} clase(s) que terminaron hace más de 5 minutos "
+            f"sin asistencia ni falta: {resumen}{extra}. Revisa el registro."
+        )
+        self.lbl_aviso_pendientes.setStyleSheet(
+            "padding: 9px 12px; border-radius: 7px; color: #92400E; "
+            "background: #FFF7ED; font-weight: 700;"
+        )
+
+        if self.isVisible():
+            nuevas = []
+            for registro in vencidas:
+                llave = (fecha.isoformat(), registro.get("id_horario"))
+                if llave not in self._avisos_mostrados:
+                    self._avisos_mostrados.add(llave)
+                    nuevas.append(registro)
+            if nuevas:
+                Notificaciones.informacion(
+                    self,
+                    f"{len(nuevas)} clase(s) vencida(s) aún no tienen asistencia ni falta.",
+                    "Asistencia pendiente",
+                )
+
+    def aplicar_datos_cargados(self, fecha, registros):
+        self._actualizar_aviso_pendientes(fecha, registros)
         texto_fecha = (
             f"{DIAS[fecha.weekday()].capitalize()}, {fecha.day} de "
             f"{MESES[fecha.month - 1]} de {fecha.year}"
@@ -486,7 +601,14 @@ class VisControlDiario(QWidget):
             and self.registros[indice].get("asistencia_id") is None
             and self.registros[indice].get("id_falta") is None
         )
-        self.btn_registrar_manual.setEnabled(pendiente)
+        self.btn_registrar_manual.setEnabled(
+            pendiente and not self.solo_lectura
+        )
+
+    def configurar_solo_lectura(self, solo_lectura):
+
+        self.solo_lectura = bool(solo_lectura)
+        self.actualizar_estado_boton_manual()
 
     def registrar_asistencia_seleccionada(self):
         fila = self.tabla.currentRow()

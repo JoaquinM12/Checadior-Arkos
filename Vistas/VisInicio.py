@@ -21,25 +21,50 @@ from PySide6.QtWidgets import (
     QSizePolicy
 )
 
-from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtCore import Qt, Signal, QTimer, QThread
 
-from Configuracion.Firebase import db
+from Servicios.ServicioDashboard import cargar_resumen_dashboard
+from Servicios.ServicioRecursos import cargar_logo_arkos
+from Servicios.ServicioAuditoria import establecer_actor
 
-from Servicios.ServicioAlmacenamiento import cargar_maestros
-from Servicios.ServicioMaterias import cargar_materias
 
-from Vistas.VisChecador import VisChecador
-from Vistas.VisMaestros import VisMaestros
-from Vistas.VisNuevoMaestro import VisNuevoMaestro
-from Vistas.VisEditarMaestro import VisEditarMaestro
-from Vistas.VisHorarios import VisHorarios
-from Vistas.VisMaterias import VisMaterias
-from Vistas.VisAsistencias import VisAsistencias
-from Vistas.VisControlDiario import VisControlDiario
-from Vistas.VisReportes import VisReportes
-from Vistas.VisRetardos import VisRetardos
-from Vistas.VisFaltas import VisFaltas
-from Vistas.VisConfiguracion import VisConfiguracion
+class TrabajadorRespaldoAutomatico(QThread):
+    terminado = Signal(object, object)
+
+    def run(self):
+        try:
+            from Servicios.ServicioRespaldos import crear_respaldo_automatico
+            self.terminado.emit(crear_respaldo_automatico(), None)
+        except Exception as error:
+            self.terminado.emit(None, str(error))
+
+
+class TrabajadorCargaSeccion(QThread):
+    resultado_listo = Signal(str, object, object)
+
+    def __init__(self, nombre, parametros=None, parent=None):
+        super().__init__(parent)
+        self.nombre = nombre
+        self.parametros = parametros or {}
+
+    def run(self):
+        try:
+            from Servicios.ServicioCargaInicialVistas import cargar_datos_seccion
+            resultado = cargar_datos_seccion(self.nombre, self.parametros)
+            self.resultado_listo.emit(self.nombre, resultado, None)
+        except Exception as error:
+            self.resultado_listo.emit(self.nombre, None, str(error))
+
+
+class TrabajadorDashboard(QThread):
+    resumen_listo = Signal(object, object)
+
+    def run(self):
+        try:
+            self.resumen_listo.emit(cargar_resumen_dashboard(), None)
+        except Exception as error:
+            self.resumen_listo.emit(None, str(error))
+
 
 
 # ==========================================================
@@ -58,6 +83,51 @@ TEXTO_SECUNDARIO = "#64748B"
 
 BORDE = "#E2E8F0"
 
+PERMISOS_SECCIONES = {
+    "Administrador": frozenset({
+        "Inicio", "Checador facial", "Maestros", "Materias", "Horarios",
+        "Asistencias", "Control diario", "Retardos", "Faltas",
+        "Reportes", "Configuración",
+    }),
+    "Director": frozenset({
+        "Inicio", "Asistencias", "Retardos", "Faltas", "Reportes",
+    }),
+    "Control Escolar": frozenset({
+        "Inicio", "Checador facial", "Maestros", "Materias", "Horarios",
+        "Asistencias", "Control diario", "Retardos", "Faltas", "Reportes",
+    }),
+    "Prefecto": frozenset({
+        "Checador facial", "Control diario", "Retardos", "Faltas",
+    }),
+    "Coordinación Académica": frozenset({
+        "Inicio", "Maestros", "Materias", "Horarios", "Asistencias",
+        "Control diario", "Retardos", "Faltas", "Reportes",
+    }),
+    "Maestro": frozenset({"Checador facial"}),
+    "Recursos Humanos": frozenset({
+        "Inicio", "Maestros", "Asistencias", "Control diario", "Retardos",
+        "Faltas", "Reportes",
+    }),
+    "Consulta": frozenset({
+        "Inicio", "Asistencias", "Retardos", "Faltas", "Reportes",
+    }),
+}
+
+SECCIONES_EDITABLES_POR_ROL = {
+    "Administrador": PERMISOS_SECCIONES["Administrador"],
+    "Director": frozenset(),
+    "Control Escolar": frozenset({
+        "Maestros", "Materias", "Horarios", "Asistencias", "Control diario",
+    }),
+    "Prefecto": frozenset({"Control diario"}),
+    "Coordinación Académica": frozenset({"Materias", "Horarios"}),
+    "Maestro": frozenset(),
+    "Recursos Humanos": frozenset({
+        "Maestros", "Asistencias", "Control diario",
+    }),
+    "Consulta": frozenset(),
+}
+
 
 # ==========================================================
 # CLASE PRINCIPAL
@@ -73,7 +143,7 @@ class VisInicio(QWidget):
 
         self.setObjectName("VisInicio")
 
-        self.setMinimumSize(850, 600)
+        self.setMinimumSize(640, 420)
 
         self.setStyleSheet("""
             QWidget#VisInicio {
@@ -86,6 +156,17 @@ class VisInicio(QWidget):
 
         self.pagina_registro_rostro = None
         self.pagina_editar_maestro = None
+        self.pagina_checador = None
+        self.pagina_maestros = None
+        self.pagina_nuevo_maestro = None
+        self.pagina_materias = None
+        self.pagina_horarios = None
+        self.pagina_asistencias = None
+        self.pagina_control_diario = None
+        self.pagina_reportes = None
+        self.pagina_retardos = None
+        self.pagina_faltas = None
+        self.pagina_configuracion = None
 
         self.indicadores = {}
         self.tarjetas_indicadores = []
@@ -93,12 +174,18 @@ class VisInicio(QWidget):
 
         self.botones_menu = {}
         self._tamano_fuente_hora = None
+        self.usuario_actual = None
+        self.secciones_permitidas = frozenset()
+        self.secciones_editables = frozenset()
+        self._trabajador_dashboard = None
+        self._ultima_carga_seccion = {}
+        self._secciones_en_carga = set()
+        self._trabajadores_carga = {}
+        self._trabajador_respaldo = None
 
         self.crear_interfaz()
 
         self.actualizar_fecha_hora_inicio()
-        self.actualizar_supervision()
-
         self.timer_reloj = QTimer(self)
         self.timer_reloj.timeout.connect(
             self.actualizar_fecha_hora_inicio
@@ -109,7 +196,10 @@ class VisInicio(QWidget):
         self.timer_supervision.timeout.connect(
             self.actualizar_supervision
         )
-        self.timer_supervision.start(60000)
+        # Se activa únicamente tras una sesión válida.
+        self.timer_respaldo = QTimer(self)
+        self.timer_respaldo.setInterval(15 * 60 * 1000)
+        self.timer_respaldo.timeout.connect(self._iniciar_respaldo_automatico)
 
     # ======================================================
     # ADAPTACIÓN AL CAMBIO DE TAMAÑO
@@ -288,16 +378,24 @@ class VisInicio(QWidget):
 
         # LOGOTIPO
 
-        logo = QLabel("ARKOS")
+        logo = QLabel()
         logo.setAlignment(Qt.AlignCenter)
+        logo.setFixedSize(170, 120)
+        logo.setToolTip("Centro de Estudios Universitarios ARKOS")
+        pixmap_logo = cargar_logo_arkos("#FFFFFF")
+        if not pixmap_logo.isNull():
+            logo.setPixmap(pixmap_logo.scaled(
+                158, 108, Qt.KeepAspectRatio, Qt.SmoothTransformation
+            ))
+        else:
+            logo.setText("ARKOS")
 
         logo.setStyleSheet("""
             color: #FFFFFF;
-            font-size: 28px;
-            font-weight: bold;
-            letter-spacing: 3px;
             background: transparent;
-            padding: 10px;
+            border: none;
+            font-size: 24px;
+            font-weight: bold;
         """)
 
         subtitulo = QLabel("CHECADOR DOCENTE")
@@ -311,7 +409,7 @@ class VisInicio(QWidget):
             padding-bottom: 18px;
         """)
 
-        layout_menu.addWidget(logo)
+        layout_menu.addWidget(logo, 0, Qt.AlignHCenter)
         layout_menu.addWidget(subtitulo)
 
         # ==================================================
@@ -393,151 +491,21 @@ class VisInicio(QWidget):
         # ==================================================
 
         self.pagina_inicio = self.crear_pagina_inicio()
+        self.indices["Inicio"] = self.paginas.addWidget(self.pagina_inicio)
 
-        self.indices["Inicio"] = self.paginas.addWidget(
-            self.pagina_inicio
-        )
-
-        # ==================================================
-        # CHECADOR FACIAL
-        # ==================================================
-
-        self.pagina_checador = VisChecador()
-
-        self.indices["Checador facial"] = (
-            self.paginas.addWidget(
-                self.pagina_checador
-            )
-        )
-
-        # ==================================================
-        # MAESTROS
-        # ==================================================
-
-        self.pagina_maestros = VisMaestros()
-
-        self.indices["Maestros"] = self.paginas.addWidget(
-            self.pagina_maestros
-        )
-
-        # ==================================================
-        # NUEVO MAESTRO
-        # ==================================================
-
-        self.pagina_nuevo_maestro = VisNuevoMaestro()
-
-        self.indices["Nuevo maestro"] = (
-            self.paginas.addWidget(
-                self.pagina_nuevo_maestro
-            )
-        )
-
-        # ==================================================
-        # MATERIAS
-        # ==================================================
-
-        self.pagina_materias = VisMaterias()
-
-        self.indices["Materias"] = self.paginas.addWidget(
-            self.pagina_materias
-        )
-
-        # ==================================================
-        # HORARIOS
-        # ==================================================
-
-        self.pagina_horarios = VisHorarios()
-
-        self.indices["Horarios"] = self.paginas.addWidget(
-            self.pagina_horarios
-        )
-
-        # ==================================================
-        # ASISTENCIAS
-        # ==================================================
-
-        self.pagina_asistencias = VisAsistencias()
-
-        self.indices["Asistencias"] = (
-            self.paginas.addWidget(
-                self.pagina_asistencias
-            )
-        )
-
-        # ==================================================
-        # CONTROL DIARIO
-        # ==================================================
-
-        self.pagina_control_diario = VisControlDiario()
-        self.indices["Control diario"] = self.paginas.addWidget(
-            self.pagina_control_diario
-        )
-
-        # ==================================================
-        # REPORTES
-        # ==================================================
-
-        self.pagina_reportes = VisReportes()
-        self.indices["Reportes"] = self.paginas.addWidget(
-            self.pagina_reportes
-        )
-
-        # ==================================================
-        # RETARDOS Y FALTAS
-        # ==================================================
-
-        self.pagina_retardos = VisRetardos()
-        self.indices["Retardos"] = self.paginas.addWidget(
-            self.pagina_retardos
-        )
-
-        self.pagina_faltas = VisFaltas()
-        self.indices["Faltas"] = self.paginas.addWidget(
-            self.pagina_faltas
-        )
-
-        # ==================================================
-        # CONFIGURACIÓN
-        # ==================================================
-
-        self.pagina_configuracion = VisConfiguracion()
-        self.pagina_configuracion.volver_solicitado.connect(
-            self.volver_al_panel_principal
-        )
-
-        self.indices["Configuración"] = (
-            self.paginas.addWidget(
-                self.pagina_configuracion
-            )
-        )
-
-        # ==================================================
-        # CONEXIONES DE MAESTROS
-        # ==================================================
-
-        self.pagina_maestros.nuevo_maestro_solicitado.connect(
-            self.mostrar_nuevo_maestro
-        )
-
-        self.pagina_maestros.editar_maestro_solicitado.connect(
-            self.mostrar_editar_maestro
-        )
-
-        self.pagina_maestros.registro_rostro_solicitado.connect(
-            self.mostrar_registro_rostro
-        )
-
-        self.pagina_nuevo_maestro.cancelar_solicitado.connect(
-            self.mostrar_maestros
-        )
-
-        self.pagina_nuevo_maestro.maestro_guardado.connect(
-            self.maestro_registrado
-        )
+        # Las demás pantallas se crean cuando se visitan por primera vez.
+        # Esto evita construir formularios y consultar MySQL durante el arranque.
+        for nombre in (
+            "Checador facial", "Maestros", "Nuevo maestro", "Materias",
+            "Horarios", "Asistencias", "Control diario", "Reportes",
+            "Retardos", "Faltas", "Configuración",
+        ):
+            placeholder = QWidget()
+            placeholder.setObjectName(f"CargaInicial_{nombre.replace(' ', '_')}")
+            self.indices[nombre] = self.paginas.addWidget(placeholder)
 
         # ==================================================
         # BOTONES DEL MENÚ
-        # ==================================================
 
         opciones = [
             "Inicio",
@@ -643,6 +611,85 @@ class VisInicio(QWidget):
         )
 
         self.botones_menu["Inicio"].setChecked(True)
+
+    def _asegurar_pagina(self, nombre):
+        """Crea una vista pesada solo la primera vez que se abre."""
+        atributos = {
+            "Checador facial": "pagina_checador",
+            "Maestros": "pagina_maestros",
+            "Nuevo maestro": "pagina_nuevo_maestro",
+            "Materias": "pagina_materias",
+            "Horarios": "pagina_horarios",
+            "Asistencias": "pagina_asistencias",
+            "Control diario": "pagina_control_diario",
+            "Reportes": "pagina_reportes",
+            "Retardos": "pagina_retardos",
+            "Faltas": "pagina_faltas",
+            "Configuración": "pagina_configuracion",
+        }
+        atributo = atributos.get(nombre)
+        if atributo is None:
+            return None
+        existente = getattr(self, atributo)
+        if existente is not None:
+            return existente
+
+        if nombre == "Checador facial":
+            from Vistas.VisChecador import VisChecador
+            pagina = VisChecador()
+            pagina.cerrar_sesion_solicitado.connect(
+                self.cerrar_sesion_solicitado.emit
+            )
+        elif nombre == "Maestros":
+            from Vistas.VisMaestros import VisMaestros
+            pagina = VisMaestros()
+            pagina.nuevo_maestro_solicitado.connect(self.mostrar_nuevo_maestro)
+            pagina.editar_maestro_solicitado.connect(self.mostrar_editar_maestro)
+            pagina.registro_rostro_solicitado.connect(self.mostrar_registro_rostro)
+        elif nombre == "Nuevo maestro":
+            from Vistas.VisNuevoMaestro import VisNuevoMaestro
+            pagina = VisNuevoMaestro()
+            pagina.cancelar_solicitado.connect(self.mostrar_maestros)
+            pagina.maestro_guardado.connect(self.maestro_registrado)
+        elif nombre == "Materias":
+            from Vistas.VisMaterias import VisMaterias
+            pagina = VisMaterias()
+        elif nombre == "Horarios":
+            from Vistas.VisHorarios import VisHorarios
+            pagina = VisHorarios()
+        elif nombre == "Asistencias":
+            from Vistas.VisAsistencias import VisAsistencias
+            pagina = VisAsistencias()
+        elif nombre == "Control diario":
+            from Vistas.VisControlDiario import VisControlDiario
+            pagina = VisControlDiario()
+        elif nombre == "Reportes":
+            from Vistas.VisReportes import VisReportes
+            pagina = VisReportes()
+        elif nombre == "Retardos":
+            from Vistas.VisRetardos import VisRetardos
+            pagina = VisRetardos()
+        elif nombre == "Faltas":
+            from Vistas.VisFaltas import VisFaltas
+            pagina = VisFaltas()
+        else:
+            from Vistas.VisConfiguracion import VisConfiguracion
+            pagina = VisConfiguracion()
+            pagina.volver_solicitado.connect(self.volver_al_panel_principal)
+
+        indice = self.indices[nombre]
+        placeholder = self.paginas.widget(indice)
+        self.paginas.removeWidget(placeholder)
+        self.paginas.insertWidget(indice, pagina)
+        placeholder.deleteLater()
+        setattr(self, atributo, pagina)
+
+        if hasattr(pagina, "configurar_solo_lectura"):
+            pagina.configurar_solo_lectura(
+                nombre not in self.secciones_editables
+            )
+
+        return pagina
 
     # ======================================================
     # CREAR PÁGINA DE INICIO
@@ -1200,109 +1247,43 @@ class VisInicio(QWidget):
     # ======================================================
 
     def actualizar_supervision(self):
+        if self._trabajador_dashboard is not None:
+            if self._trabajador_dashboard.isRunning():
+                return
+            self._trabajador_dashboard = None
 
-        # ==================================================
-        # MAESTROS
-        # ==================================================
+        trabajador = TrabajadorDashboard(self)
+        self._trabajador_dashboard = trabajador
+        trabajador.resumen_listo.connect(self._mostrar_resumen_dashboard)
+        trabajador.finished.connect(self._limpiar_trabajador_dashboard)
+        trabajador.start()
+
+    def _limpiar_trabajador_dashboard(self):
+        trabajador = self.sender()
+        if trabajador is self._trabajador_dashboard:
+            self._trabajador_dashboard = None
+        if trabajador is not None:
+            trabajador.deleteLater()
+
+    def _mostrar_resumen_dashboard(self, resumen, error):
+        if error:
+            print("ERROR AL CARGAR RESUMEN DEL PANEL:", error)
+            for indicador in self.indicadores.values():
+                indicador.setText("--")
+            self.lbl_actividad.setText(
+                "No fue posible consultar la actividad reciente."
+            )
+            self.lbl_actividad.setAlignment(Qt.AlignCenter)
+            return
 
         try:
+            conteos = resumen["conteos"]
+            self.indicadores["maestros"].setText(str(conteos.get("maestros", 0)))
+            self.indicadores["materias"].setText(str(conteos.get("materias", 0)))
+            self.indicadores["clases"].setText(str(conteos.get("clases", 0)))
+            self.indicadores["asistencias"].setText(str(conteos.get("asistencias_hoy", 0)))
 
-            maestros = cargar_maestros() or []
-
-            self.indicadores["maestros"].setText(
-                str(len(maestros))
-            )
-
-        except Exception as error:
-
-            print(
-                "ERROR AL CONTAR MAESTROS:",
-                error
-            )
-
-            self.indicadores["maestros"].setText("--")
-
-        # ==================================================
-        # MATERIAS
-        # ==================================================
-
-        try:
-
-            materias = cargar_materias(
-                solo_activas=True
-            ) or []
-
-            self.indicadores["materias"].setText(
-                str(len(materias))
-            )
-
-        except Exception as error:
-
-            print(
-                "ERROR AL CONTAR MATERIAS:",
-                error
-            )
-
-            self.indicadores["materias"].setText("--")
-
-        # ==================================================
-        # CLASES IMPARTIDAS
-        # ==================================================
-
-        try:
-
-            documentos = db.collection(
-                "tblClasesImpartidas"
-            ).stream()
-
-            clases = []
-
-            for documento in documentos:
-
-                datos = documento.to_dict() or {}
-
-                datos["id"] = documento.id
-
-                clases.append(datos)
-
-            self.indicadores["clases"].setText(
-                str(len(clases))
-            )
-
-            fecha_hoy = datetime.now().strftime(
-                "%Y-%m-%d"
-            )
-
-            asistencias_hoy = []
-
-            for clase in clases:
-
-                fecha = clase.get("fecha", "")
-
-                if hasattr(fecha, "strftime"):
-                    fecha = fecha.strftime("%Y-%m-%d")
-
-                elif isinstance(fecha, str):
-                    fecha = fecha[:10]
-
-                if fecha == fecha_hoy:
-                    asistencias_hoy.append(clase)
-
-            self.indicadores["asistencias"].setText(
-                str(len(asistencias_hoy))
-            )
-
-            # ORDENAR ACTIVIDAD RECIENTE
-
-            clases.sort(
-                key=lambda clase: (
-                    str(clase.get("fecha", "")),
-                    str(clase.get("hora_asistencia", ""))
-                ),
-                reverse=True
-            )
-
-            recientes = clases[:5]
+            recientes = resumen["actividad_reciente"]
 
             if recientes:
 
@@ -1310,10 +1291,10 @@ class VisInicio(QWidget):
 
                 for clase in recientes:
 
-                    maestro = clase.get(
-                        "maestro",
-                        "Maestro no identificado"
-                    )
+                    maestro = " ".join(filter(None, (
+                        clase.get("nombre_maestro"),
+                        clase.get("apellido_maestro"),
+                    ))) or "Maestro no identificado"
 
                     materia = clase.get(
                         "materia",
@@ -1325,10 +1306,7 @@ class VisInicio(QWidget):
                         "Sin fecha"
                     )
 
-                    hora = clase.get(
-                        "hora_asistencia",
-                        "Sin hora"
-                    )
+                    hora = clase.get("hora_asistencia") or "Sin hora"
 
                     if hasattr(fecha, "strftime"):
                         fecha = fecha.strftime("%d/%m/%Y")
@@ -1383,10 +1361,10 @@ class VisInicio(QWidget):
 
         except Exception as error:
 
-            print(
-                "ERROR AL CARGAR CLASES IMPARTIDAS:",
-                error
-            )
+            print("ERROR AL CARGAR RESUMEN DEL PANEL:", error)
+
+            for indicador in self.indicadores.values():
+                indicador.setText("--")
 
             self.indicadores["clases"].setText("--")
             self.indicadores["asistencias"].setText("--")
@@ -1403,62 +1381,214 @@ class VisInicio(QWidget):
     # NAVEGACIÓN
     # ======================================================
 
+    def iniciar_sesion(self, cuenta):
+        self.usuario_actual = cuenta or {}
+        establecer_actor(self.usuario_actual)
+        rol = self.usuario_actual.get("rol")
+        if rol not in PERMISOS_SECCIONES:
+            self.usuario_actual = None
+            establecer_actor(None)
+            self.secciones_permitidas = frozenset()
+            self.menu_lateral.setVisible(False)
+            return False
+
+        self.secciones_permitidas = PERMISOS_SECCIONES[rol]
+        self.secciones_editables = SECCIONES_EDITABLES_POR_ROL[rol]
+        es_maestro = rol == "Maestro"
+
+        if rol == "Administrador":
+            self._iniciar_respaldo_automatico()
+            self.timer_respaldo.start()
+        else:
+            self.timer_respaldo.stop()
+
+        if "Inicio" in self.secciones_permitidas:
+            self.timer_supervision.start(60000)
+        else:
+            self.timer_supervision.stop()
+
+        self.menu_lateral.setVisible(not es_maestro)
+        for nombre, boton in self.botones_menu.items():
+            boton.setVisible(nombre in self.secciones_permitidas)
+
+        if es_maestro:
+            self._asegurar_pagina("Checador facial")
+            self.pagina_checador.configurar_modo_maestro(True)
+            self.paginas.setCurrentIndex(self.indices["Checador facial"])
+        else:
+            seccion_inicial = (
+                "Inicio" if "Inicio" in self.secciones_permitidas
+                else next((n for n in self.botones_menu if n in self.secciones_permitidas), None)
+            )
+            if seccion_inicial is None:
+                return False
+            self.cambiar_seccion(seccion_inicial)
+
+        return True
+    def preparar_cierre_sesion(self):
+        self.timer_supervision.stop()
+        self.timer_respaldo.stop()
+        self._ultima_carga_seccion.clear()
+        if self.pagina_checador is not None:
+            self.pagina_checador.configurar_modo_maestro(False)
+            self.pagina_checador.detener_camara()
+        self.usuario_actual = None
+        establecer_actor(None)
+        self.secciones_permitidas = frozenset()
+        self.secciones_editables = frozenset()
+        for boton in self.botones_menu.values():
+            boton.setVisible(True)
+        self.menu_lateral.setVisible(True)
+
+    def _iniciar_respaldo_automatico(self):
+        if not self.usuario_actual or self.usuario_actual.get("rol") != "Administrador":
+            return
+        if self._trabajador_respaldo is not None and self._trabajador_respaldo.isRunning():
+            return
+        self._trabajador_respaldo = TrabajadorRespaldoAutomatico(self)
+        self._trabajador_respaldo.terminado.connect(
+            self._respaldo_automatico_terminado
+        )
+        self._trabajador_respaldo.start()
+
+    def _respaldo_automatico_terminado(self, resultado, error):
+        from Vistas.Notificaciones import Notificaciones
+        if error:
+            print(f"No se pudo crear el respaldo automático: {error}")
+            Notificaciones.informacion(
+                self,
+                "No se completó el respaldo diario. Revisa la conexión y vuelve a iniciar sesión como Administrador.",
+                "Respaldo pendiente",
+            )
+            return
+        ruta, creado = resultado
+        if creado:
+            print(f"Respaldo automático creado: {ruta}")
+            Notificaciones.informacion(
+                self,
+                f"Se guardó la copia diaria {ruta.name} en la carpeta local de respaldos.",
+                "Respaldo automático listo",
+            )
+    def tiene_permiso(self, seccion, modificar=False):
+
+        permisos = (
+            self.secciones_editables
+            if modificar
+            else self.secciones_permitidas
+        )
+        return seccion in permisos
+
+    # ======================================================
+    # NAVEGACIÓN
+    # ======================================================
+
     def cambiar_seccion(self, nombre):
-
+        if not self.tiene_permiso(nombre):
+            return
         try:
-
-            if nombre == "Inicio":
-
-                self.actualizar_supervision()
-
-            elif nombre == "Maestros":
-
+            if nombre == "Maestros":
                 self.mostrar_maestros()
                 return
+            if nombre != "Inicio":
+                self._asegurar_pagina(nombre)
 
-            elif nombre == "Materias":
-
-                self.pagina_materias.cargar_lista_materias()
-
-            elif nombre == "Horarios":
-
-                self.pagina_horarios.cargar_datos()
-                self.pagina_horarios.cargar_horarios()
-
-            elif nombre == "Asistencias":
-
-                self.pagina_asistencias.cargar_datos()
-
-            elif nombre == "Control diario":
-
-                self.pagina_control_diario.cargar_datos()
-
+            if nombre == "Inicio":
+                self.actualizar_supervision()
             elif nombre not in self.indices:
-
                 self.mostrar_pagina_provisional(nombre)
                 return
 
-            self.paginas.setCurrentIndex(
-                self.indices[nombre]
-            )
-
+            self.paginas.setCurrentIndex(self.indices[nombre])
             self.menu_lateral.setVisible(nombre != "Configuración")
             self.actualizar_boton_seleccionado(nombre)
-
+            self._programar_carga_seccion(nombre)
         except Exception as error:
-
-            print(
-                f"ERROR AL ABRIR LA SECCIÓN {nombre}:",
-                error
+            print(f"ERROR AL ABRIR LA SECCIÓN {nombre}:", error)
+            QMessageBox.critical(
+                self, "Error de navegación",
+                f"No fue posible abrir la sección:\n{nombre}\n\nDetalle: {error}"
             )
 
+    def _programar_carga_seccion(self, nombre):
+        """Consulta datos fuera del hilo visual y conserva cada vista en memoria."""
+        if nombre not in {
+            "Maestros", "Materias", "Horarios", "Asistencias",
+            "Control diario", "Retardos", "Faltas",
+        }:
+            return
+        if nombre in self._ultima_carga_seccion:
+            return
+        if nombre in self._secciones_en_carga:
+            return
+
+        parametros = {}
+        if nombre in {"Asistencias", "Retardos", "Faltas"}:
+            pagina = {
+                "Asistencias": self.pagina_asistencias,
+                "Retardos": self.pagina_retardos,
+                "Faltas": self.pagina_faltas,
+            }[nombre]
+            parametros = {
+                "inicio": pagina.fecha_inicio.date().toString("yyyy-MM-dd"),
+                "fin": pagina.fecha_fin.date().toString("yyyy-MM-dd"),
+            }
+        elif nombre == "Control diario":
+            pagina = self.pagina_control_diario
+            parametros = {
+                "fecha": datetime.strptime(
+                    pagina.fecha.date().toString("yyyy-MM-dd"), "%Y-%m-%d"
+                ).date()
+            }
+
+        self._secciones_en_carga.add(nombre)
+        trabajador = TrabajadorCargaSeccion(nombre, parametros, self)
+        self._trabajadores_carga[nombre] = trabajador
+        trabajador.resultado_listo.connect(self._carga_seccion_terminada)
+        trabajador.finished.connect(self._limpiar_trabajador_carga)
+        trabajador.start()
+
+    def _carga_seccion_terminada(self, nombre, resultado, error):
+        self._secciones_en_carga.discard(nombre)
+        if error:
+            print(f"ERROR AL CARGAR LA SECCIÓN {nombre}:", error)
             QMessageBox.critical(
                 self,
-                "Error de navegación",
-                f"No fue posible abrir la sección:\n{nombre}\n\n"
-                f"Detalle: {error}"
+                "Error al cargar la sección",
+                f"No fue posible actualizar {nombre}:\n\n{error}",
+            )
+            return
+        try:
+            if nombre == "Maestros":
+                self.pagina_maestros.aplicar_maestros_cargados(*resultado)
+            elif nombre == "Materias":
+                self.pagina_materias.aplicar_materias_cargadas(resultado)
+            elif nombre == "Horarios":
+                self.pagina_horarios.aplicar_datos_iniciales(*resultado)
+            elif nombre == "Asistencias":
+                self.pagina_asistencias.aplicar_asistencias_cargadas(resultado)
+            elif nombre == "Control diario":
+                fecha, registros = resultado
+                self.pagina_control_diario.aplicar_datos_cargados(fecha, registros)
+            elif nombre == "Retardos":
+                self.pagina_retardos.aplicar_retardos_cargados(resultado)
+            elif nombre == "Faltas":
+                self.pagina_faltas.aplicar_faltas_cargadas(resultado)
+            self._ultima_carga_seccion[nombre] = True
+        except Exception as error:
+            print(f"ERROR AL ACTUALIZAR LA SECCIÓN {nombre}:", error)
+            QMessageBox.critical(
+                self,
+                "Error al cargar la sección",
+                f"No fue posible actualizar {nombre}:\n\n{error}",
             )
 
+    def _limpiar_trabajador_carga(self):
+        trabajador = self.sender()
+        if trabajador is not None:
+            nombre = trabajador.nombre
+            if self._trabajadores_carga.get(nombre) is trabajador:
+                self._trabajadores_carga.pop(nombre, None)
+            trabajador.deleteLater()
     def volver_al_panel_principal(self):
         self.menu_lateral.setVisible(True)
         self.paginas.setCurrentIndex(self.indices["Inicio"])
@@ -1481,50 +1611,36 @@ class VisInicio(QWidget):
     # ======================================================
 
     def mostrar_maestros(self):
-
-        self.pagina_maestros.actualizar_lista()
-
-        self.paginas.setCurrentIndex(
-            self.indices["Maestros"]
-        )
-
-        self.actualizar_boton_seleccionado(
-            "Maestros"
-        )
-
+        if not self.tiene_permiso("Maestros"):
+            return
+        self._asegurar_pagina("Maestros")
+        self.paginas.setCurrentIndex(self.indices["Maestros"])
+        self.menu_lateral.setVisible(True)
+        self.actualizar_boton_seleccionado("Maestros")
+        self._programar_carga_seccion("Maestros")
     # ======================================================
     # NUEVO MAESTRO
     # ======================================================
 
     def mostrar_nuevo_maestro(self):
-
-        self.paginas.setCurrentIndex(
-            self.indices["Nuevo maestro"]
-        )
-
-        self.actualizar_boton_seleccionado(
-            "Maestros"
-        )
-
+        if not self.tiene_permiso("Maestros", modificar=True):
+            return
+        self._asegurar_pagina("Nuevo maestro")
+        self.paginas.setCurrentIndex(self.indices["Nuevo maestro"])
+        self.actualizar_boton_seleccionado("Maestros")
     def maestro_registrado(self, maestro):
-
-        self.pagina_maestros.actualizar_lista()
-
+        self._asegurar_pagina("Maestros")
+        self._ultima_carga_seccion.pop("Maestros", None)
         self.actualizar_supervision()
-
-        self.paginas.setCurrentIndex(
-            self.indices["Maestros"]
-        )
-
-        self.actualizar_boton_seleccionado(
-            "Maestros"
-        )
-
+        self.mostrar_maestros()
     # ======================================================
     # EDITAR MAESTRO
     # ======================================================
 
     def mostrar_editar_maestro(self, maestro):
+
+        if not self.tiene_permiso("Maestros", modificar=True):
+            return
 
         if self.pagina_editar_maestro is not None:
 
@@ -1535,6 +1651,8 @@ class VisInicio(QWidget):
             self.pagina_editar_maestro.deleteLater()
 
             self.pagina_editar_maestro = None
+
+        from Vistas.VisEditarMaestro import VisEditarMaestro
 
         self.pagina_editar_maestro = VisEditarMaestro(
             maestro
@@ -1559,24 +1677,19 @@ class VisInicio(QWidget):
         )
 
     def maestro_actualizado(self, maestro):
-
+        self._asegurar_pagina("Maestros")
         self.pagina_maestros.actualizar_lista()
-
         self.actualizar_supervision()
-
-        self.paginas.setCurrentIndex(
-            self.indices["Maestros"]
-        )
-
-        self.actualizar_boton_seleccionado(
-            "Maestros"
-        )
-
+        self.paginas.setCurrentIndex(self.indices["Maestros"])
+        self.actualizar_boton_seleccionado("Maestros")
     # ======================================================
     # REGISTRO FACIAL
     # ======================================================
 
     def mostrar_registro_rostro(self, maestro):
+
+        if not self.tiene_permiso("Maestros", modificar=True):
+            return
 
         try:
 
@@ -1700,10 +1813,17 @@ class VisInicio(QWidget):
         if hasattr(self, "timer_supervision"):
             self.timer_supervision.stop()
 
-        if hasattr(self, "pagina_checador"):
+        if getattr(self, "pagina_checador", None) is not None:
             try:
-                self.pagina_checador.detener_camara()
+                self.pagina_checador.detener_camara(esperar_trabajadores=True)
             except Exception:
                 pass
+
+        if self._trabajador_dashboard is not None and self._trabajador_dashboard.isRunning():
+            self._trabajador_dashboard.wait()
+
+        for trabajador in tuple(self._trabajadores_carga.values()):
+            if trabajador.isRunning():
+                trabajador.wait()
 
         super().closeEvent(event)

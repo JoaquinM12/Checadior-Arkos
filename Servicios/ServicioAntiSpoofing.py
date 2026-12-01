@@ -1,8 +1,8 @@
 import cv2
 import numpy as np
-import onnxruntime as ort
 
 from pathlib import Path
+from Configuracion.Rutas import ruta_datos_locales
 
 
 # ==========================================================
@@ -18,11 +18,7 @@ RUTA_MODELO = (
     / "minifasnet_v2.onnx"
 )
 
-RUTA_DEBUG = (
-    RUTA_PROYECTO
-    / "DatosLocales"
-    / "debug_antispoof.jpg"
-)
+RUTA_DEBUG = ruta_datos_locales() / "debug_antispoof.jpg"
 
 
 # ==========================================================
@@ -44,6 +40,7 @@ CLASE_REAL = 2
 CLASE_PANTALLA = 1    
 
 ORDEN_CLASES_VERIFICADO = True
+DEBUG_ANTI_SPOOFING = False
 
 sesion = None
 entrada_modelo = None
@@ -55,10 +52,14 @@ salida_modelo = None
 # ==========================================================
 
 def cargar_modelo():
+    import onnxruntime as ort
 
     global sesion
     global entrada_modelo
     global salida_modelo
+
+    if sesion is not None:
+        return sesion
 
     if not RUTA_MODELO.exists():
         raise FileNotFoundError(
@@ -67,6 +68,9 @@ def cargar_modelo():
 
     opciones = ort.SessionOptions()
     opciones.log_severity_level = 3
+    opciones.intra_op_num_threads = 2
+    opciones.inter_op_num_threads = 1
+    opciones.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
 
     nueva_sesion = ort.InferenceSession(
         str(RUTA_MODELO),
@@ -91,14 +95,6 @@ def cargar_modelo():
     sesion = nueva_sesion
     entrada_modelo = entrada.name
     salida_modelo = salida.name
-
-
-try:
-    cargar_modelo()
-
-except Exception as error:
-    sesion = None
-    print("[ERROR] No se pudo cargar MiniFASNet:", error)
 
 
 # ==========================================================
@@ -203,13 +199,11 @@ def recortar_rostro(imagen_bgr, caja):
     if recorte.size == 0:
         raise ValueError("Recorte facial vacío.")
 
-    RUTA_DEBUG.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    if not cv2.imwrite(str(RUTA_DEBUG), recorte):
-        raise RuntimeError("No se pudo guardar la imagen de depuración.")
+    # No se debe escribir una captura al disco en cada verificación facial.
+    # Además de agregar I/O al proceso, la imagen no se usa en producción.
+    if DEBUG_ANTI_SPOOFING:
+        RUTA_DEBUG.parent.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(RUTA_DEBUG), recorte)
 
     return recorte
 
@@ -229,7 +223,8 @@ def preparar_entrada(recorte):
         interpolation=cv2.INTER_LINEAR
     )
 
-    imagen = imagen.astype(np.float32) / 255.0
+    imagen = imagen.astype(np.float32)
+    imagen *= (1.0 / 255.0)
 
     imagen = np.transpose(
         imagen,
@@ -241,7 +236,7 @@ def preparar_entrada(recorte):
         axis=0
     )
 
-    return imagen.astype(np.float32)
+    return np.ascontiguousarray(imagen)
 
 
 # ==========================================================
@@ -307,16 +302,13 @@ def evaluar_rostro(imagen_bgr, caja):
 
     clase = int(np.argmax(probabilidades))
 
-    print("\n========== DEBUG ANTI-SPOOFING ==========")
-    print("Logits:", logits)
-
-    for i, probabilidad in enumerate(probabilidades):
-        print(
-            f"Clase {i}: {probabilidad * 100:.2f}%"
-        )
-
-    print("Clase ganadora:", clase)
-    print("=========================================\n")
+    if DEBUG_ANTI_SPOOFING:
+        print("\n========== DEBUG ANTI-SPOOFING ==========")
+        print("Logits:", logits)
+        for i, probabilidad in enumerate(probabilidades):
+            print(f"Clase {i}: {probabilidad * 100:.2f}%")
+        print("Clase ganadora:", clase)
+        print("=========================================\n")
 
     if not ORDEN_CLASES_VERIFICADO:
         return {

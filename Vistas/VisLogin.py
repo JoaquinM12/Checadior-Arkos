@@ -10,21 +10,88 @@ from PySide6.QtWidgets import (
     QSizePolicy
 )
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QThread
+from PySide6.QtGui import QPixmap
 from Servicios.ServicioUsuarios import autenticar_usuario
+from Configuracion.ConexionMySQL import registrar_error_conexion
+from Servicios.ServicioRecursos import ruta_logo_arkos
+
+
+class TrabajadorAutenticacion(QThread):
+    resultado = Signal(object, object)
+
+    def __init__(self, usuario, password, parent=None):
+        super().__init__(parent)
+        self.usuario = usuario
+        self.password = password
+
+    def run(self):
+        try:
+            self.resultado.emit(
+                autenticar_usuario(self.usuario, self.password), None
+            )
+        except Exception as error:
+            self.resultado.emit(None, str(error))
+        finally:
+            self.password = ""
 
 
 class VisLogin(QWidget):
 
-    login_exitoso = Signal()
+    login_exitoso = Signal(object)
 
     def __init__(self):
         super().__init__()
 
         self.usuario_actual = None
+        self.trabajador_login = None
 
         self.crear_interfaz()
         self.aplicar_estilos()
+        self.ajustar_marca_responsiva()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.ajustar_marca_responsiva()
+
+    def ajustar_marca_responsiva(self):
+        if not hasattr(self, "icono_marca") or not hasattr(self, "nombre_marca"):
+            return
+
+        ancho = self.width()
+        compacto = ancho < 950
+        self.panel_izquierdo.setVisible(not compacto)
+        self.tarjeta_login.setMinimumWidth(0 if compacto else 460)
+        self.tarjeta_login.setMaximumWidth(540 if not compacto else 500)
+        self.layout_derecho.setContentsMargins(
+            18 if compacto else 35,
+            18 if compacto else 30,
+            18 if compacto else 35,
+            18 if compacto else 25,
+        )
+        if ancho >= 1700:
+            tamano, fuente, marca_fuente = 78, 43, 29
+        elif ancho >= 1300:
+            tamano, fuente, marca_fuente = 64, 35, 26
+        else:
+            tamano, fuente, marca_fuente = 48, 27, 23
+
+        self.icono_marca.setFixedSize(tamano, tamano)
+        self.icono_marca.setStyleSheet(f"""
+            QLabel#iconoMarca {{
+                background-color: #FF851B;
+                color: #001F3F;
+                border-radius: {max(9, tamano // 5)}px;
+                font-size: {fuente}px;
+                font-weight: 900;
+            }}
+        """)
+        self.nombre_marca.setStyleSheet(f"""
+            color: #FFFFFF;
+            font-size: {marca_fuente}px;
+            font-weight: 900;
+            letter-spacing: 3px;
+        """)
 
     def crear_interfaz(self):
 
@@ -46,24 +113,24 @@ class VisLogin(QWidget):
         marca = QHBoxLayout()
         marca.setSpacing(10)
 
-        icono_marca = QLabel("A")
-        icono_marca.setObjectName("iconoMarca")
-        icono_marca.setAlignment(Qt.AlignCenter)
-        icono_marca.setFixedSize(48, 48)
+        self.icono_marca = QLabel("A")
+        self.icono_marca.setObjectName("iconoMarca")
+        self.icono_marca.setAlignment(Qt.AlignCenter)
+        self.icono_marca.setFixedSize(48, 48)
 
         textos_marca = QVBoxLayout()
         textos_marca.setSpacing(1)
 
-        nombre_marca = QLabel("ARKOS")
-        nombre_marca.setObjectName("nombreMarca")
+        self.nombre_marca = QLabel("ARKOS")
+        self.nombre_marca.setObjectName("nombreMarca")
 
         subtitulo_marca = QLabel("CHECADOR DOCENTE")
         subtitulo_marca.setObjectName("subtituloMarca")
 
-        textos_marca.addWidget(nombre_marca)
+        textos_marca.addWidget(self.nombre_marca)
         textos_marca.addWidget(subtitulo_marca)
 
-        marca.addWidget(icono_marca)
+        marca.addWidget(self.icono_marca)
         marca.addLayout(textos_marca)
         marca.addStretch()
 
@@ -144,6 +211,8 @@ class VisLogin(QWidget):
         tarjeta_login = QFrame()
         tarjeta_login.setObjectName("tarjetaLogin")
 
+        self.tarjeta_login = tarjeta_login
+        self.layout_derecho = layout_derecho
         tarjeta_login.setMinimumWidth(460)
         tarjeta_login.setMaximumWidth(540)
 
@@ -163,18 +232,36 @@ class VisLogin(QWidget):
         titulo_login = QLabel("Bienvenido")
         titulo_login.setObjectName("tituloLogin")
 
+        logo_login = QLabel()
+        logo_login.setObjectName("logoEscuelaLogin")
+        logo_login.setAlignment(Qt.AlignCenter)
+        logo_login.setFixedSize(88, 62)
+        pixmap_login = QPixmap(str(ruta_logo_arkos()))
+        if not pixmap_login.isNull():
+            logo_login.setPixmap(pixmap_login.scaled(
+                84, 58, Qt.KeepAspectRatio, Qt.SmoothTransformation
+            ))
+
+        textos_encabezado = QVBoxLayout()
+        textos_encabezado.setSpacing(5)
+        textos_encabezado.addWidget(etiqueta_acceso)
+        textos_encabezado.addWidget(titulo_login)
+
+        encabezado_login = QHBoxLayout()
+        encabezado_login.setSpacing(14)
+        encabezado_login.addWidget(logo_login, 0, Qt.AlignVCenter)
+        encabezado_login.addLayout(textos_encabezado, 1)
+
         descripcion_login = QLabel(
             "Ingresa tus credenciales para continuar."
         )
         descripcion_login.setObjectName("descripcionLogin")
         descripcion_login.setWordWrap(True)
 
-        formulario.addWidget(etiqueta_acceso)
-        formulario.addSpacing(15)
-        formulario.addWidget(titulo_login)
-        formulario.addSpacing(8)
+        formulario.addLayout(encabezado_login)
+        formulario.addSpacing(12)
         formulario.addWidget(descripcion_login)
-        formulario.addSpacing(35)
+        formulario.addSpacing(28)
 
         # USUARIO
         etiqueta_usuario = QLabel("USUARIO")
@@ -314,9 +401,14 @@ class VisLogin(QWidget):
             QLabel#iconoMarca {
                 background-color: #FF851B;
                 color: #001F3F;
-                border-radius: 12px;
+                border-radius: 9px;
                 font-size: 27px;
                 font-weight: 900;
+            }
+
+            QLabel#logoEscuelaLogin {
+                background: transparent;
+                border: none;
             }
 
             QLabel#nombreMarca {
@@ -546,21 +638,29 @@ class VisLogin(QWidget):
 
         self.btn_ingresar.setEnabled(False)
         self.btn_ingresar.setText("VALIDANDO...")
-        try:
-            cuenta = autenticar_usuario(usuario, password)
-        except Exception:
-            self.lbl_error.setText(
-                "No se pudo validar el acceso. Comprueba la conexión con MySQL."
-            )
-            self.btn_ingresar.setEnabled(True)
-            self.btn_ingresar.setText("INICIAR SESIÓN")
-            return
+        self.txt_usuario.setEnabled(False)
+        self.txt_password.setEnabled(False)
+        trabajador = TrabajadorAutenticacion(usuario, password, self)
+        self.trabajador_login = trabajador
+        trabajador.resultado.connect(self._recibir_resultado_login)
+        trabajador.finished.connect(self._limpiar_trabajador_login)
+        trabajador.finished.connect(trabajador.deleteLater)
+        trabajador.start()
 
+    def _recibir_resultado_login(self, cuenta, error):
         self.btn_ingresar.setEnabled(True)
         self.btn_ingresar.setText("INICIAR SESIÓN")
+        self.txt_usuario.setEnabled(True)
+        self.txt_password.setEnabled(True)
+        if error:
+            registrar_error_conexion(RuntimeError(error))
+            detalle = error.replace("\n", " ").strip()
+            self.lbl_error.setText(f"Error de conexión: {detalle[:140]}")
+            self.lbl_error.setToolTip(detalle)
+            return
         if cuenta:
             self.usuario_actual = cuenta
-            self.login_exitoso.emit()
+            self.login_exitoso.emit(cuenta)
         else:
             self.lbl_error.setText(
                 "Usuario o contraseña incorrectos."
@@ -568,3 +668,7 @@ class VisLogin(QWidget):
 
             self.txt_password.clear()
             self.txt_password.setFocus()
+
+    def _limpiar_trabajador_login(self):
+        if self.sender() is self.trabajador_login:
+            self.trabajador_login = None

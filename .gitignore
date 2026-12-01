@@ -7,6 +7,10 @@ venv312/
 .venv/
 env/
 
+# Paquetes generados por PyInstaller.
+/build/
+/dist/
+
 
 # ==========================================================
 # PYTHON
@@ -25,6 +29,7 @@ __pycache__/
 .env
 .env.*
 !.env.example
+Configuracion/conexion.local.json
 
 
 # ==========================================================

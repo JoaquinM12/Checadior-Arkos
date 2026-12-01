@@ -7,6 +7,7 @@
 
 from PySide6.QtWidgets import (
     QWidget,
+    QBoxLayout,
     QVBoxLayout,
     QHBoxLayout,
     QGridLayout,
@@ -22,13 +23,16 @@ from PySide6.QtWidgets import (
     QFrame,
     QAbstractItemView,
     QLineEdit,
-    QSizePolicy
+    QSizePolicy,
+    QScrollArea,
 )
 
 from PySide6.QtCore import Qt, QTime
 from PySide6.QtGui import QColor
 
 from Configuracion.ConexionMySQL import obtener_conexion
+from Estilos.SeleccionTablas import aplicar_seleccion_tabla
+from Servicios.ServicioAuditoria import registrar_cambio
 
 
 # ==========================================================
@@ -61,10 +65,10 @@ class VisHorarios(QWidget):
         self.horarios_filtrados = []
 
         self.id_seleccionado = None
+        self.solo_lectura = False
+        self._ancho_reorganizado = None
 
         self.crear_interfaz()
-        self.cargar_datos()
-        self.cargar_horarios()
 
     # ======================================================
     # CONEXIÓN MYSQL
@@ -104,7 +108,19 @@ class VisHorarios(QWidget):
 
     def crear_interfaz(self):
 
-        principal = QVBoxLayout(self)
+        raiz = QVBoxLayout(self)
+        raiz.setContentsMargins(0, 0, 0, 0)
+        raiz.setSpacing(0)
+
+        self.scroll_contenido = QScrollArea()
+        self.scroll_contenido.setWidgetResizable(True)
+        self.scroll_contenido.setFrameShape(QFrame.NoFrame)
+        self.scroll_contenido.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll_contenido.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+
+        contenedor = QWidget()
+        principal = QVBoxLayout(contenedor)
+        self.layout_principal = principal
 
         principal.setContentsMargins(25, 22, 25, 22)
         principal.setSpacing(16)
@@ -114,6 +130,7 @@ class VisHorarios(QWidget):
         # ==================================================
 
         encabezado = QHBoxLayout()
+        self.layout_encabezado = encabezado
         encabezado.setSpacing(15)
 
         bloque_titulo = QVBoxLayout()
@@ -165,6 +182,7 @@ class VisHorarios(QWidget):
         # ==================================================
 
         indicadores = QGridLayout()
+        self.layout_indicadores = indicadores
         indicadores.setSpacing(13)
 
         self.card_horarios, self.lbl_total_horarios = (
@@ -194,6 +212,10 @@ class VisHorarios(QWidget):
             )
         )
 
+        self.widgets_indicadores = (
+            self.card_horarios, self.card_maestros, self.card_materias
+        )
+
         indicadores.addWidget(self.card_horarios, 0, 0)
         indicadores.addWidget(self.card_maestros, 0, 1)
         indicadores.addWidget(self.card_materias, 0, 2)
@@ -208,6 +230,7 @@ class VisHorarios(QWidget):
         # ==================================================
 
         marco_formulario = QFrame()
+        self.marco_formulario = marco_formulario
         marco_formulario.setObjectName("marcoFormulario")
 
         layout_formulario = QVBoxLayout(marco_formulario)
@@ -268,6 +291,7 @@ class VisHorarios(QWidget):
         # ==================================================
 
         campos = QGridLayout()
+        self.layout_campos = campos
 
         campos.setHorizontalSpacing(14)
         campos.setVerticalSpacing(7)
@@ -286,6 +310,7 @@ class VisHorarios(QWidget):
         buscador_maestros.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         buscador_maestros.setFilterMode(Qt.MatchFlag.MatchContains)
         buscador_maestros.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        buscador_maestros.setMaxVisibleItems(8)
         self.combo_maestro.setCompleter(buscador_maestros)
 
         self.combo_materia = QComboBox()
@@ -299,6 +324,7 @@ class VisHorarios(QWidget):
         buscador_materias.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         buscador_materias.setFilterMode(Qt.MatchFlag.MatchContains)
         buscador_materias.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        buscador_materias.setMaxVisibleItems(8)
         self.combo_materia.setCompleter(buscador_materias)
 
         self.combo_materia.currentIndexChanged.connect(
@@ -306,6 +332,13 @@ class VisHorarios(QWidget):
         )
         self.combo_materia.editTextChanged.connect(
             self.actualizar_informacion_materia
+        )
+
+        self.etiqueta_maestro = etiqueta_maestro
+        self.etiqueta_materia = etiqueta_materia
+        self.widgets_campos = (
+            etiqueta_maestro, etiqueta_materia,
+            self.combo_maestro, self.combo_materia,
         )
 
         campos.addWidget(etiqueta_maestro, 0, 0)
@@ -324,6 +357,7 @@ class VisHorarios(QWidget):
         # ==================================================
 
         informacion = QGridLayout()
+        self.layout_informacion = informacion
         informacion.setSpacing(12)
 
         self.card_carrera, self.lbl_carrera = (
@@ -340,6 +374,10 @@ class VisHorarios(QWidget):
             )
         )
 
+        self.widgets_informacion = (
+            self.card_carrera, self.card_cuatrimestre
+        )
+
         informacion.addWidget(self.card_carrera, 0, 0)
         informacion.addWidget(self.card_cuatrimestre, 0, 1)
 
@@ -353,6 +391,7 @@ class VisHorarios(QWidget):
         # ==================================================
 
         campos_horario = QGridLayout()
+        self.layout_campos_horario = campos_horario
 
         campos_horario.setHorizontalSpacing(14)
         campos_horario.setVerticalSpacing(7)
@@ -360,7 +399,6 @@ class VisHorarios(QWidget):
         etiqueta_dia = self.crear_etiqueta("Día de clase")
         etiqueta_inicio = self.crear_etiqueta("Hora de inicio")
         etiqueta_fin = self.crear_etiqueta("Hora de fin")
-
         self.combo_dia = QComboBox()
         self.combo_dia.setMinimumHeight(40)
         self.combo_dia.addItems(DIAS)
@@ -381,6 +419,11 @@ class VisHorarios(QWidget):
         self.hora_fin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.hora_fin.setToolTip("Selecciona la hora de fin de la clase")
 
+        self.widgets_horario = (
+            etiqueta_dia, etiqueta_inicio, etiqueta_fin,
+            self.combo_dia, self.hora_inicio, self.hora_fin,
+        )
+
         campos_horario.addWidget(etiqueta_dia, 0, 0)
         campos_horario.addWidget(etiqueta_inicio, 0, 1)
         campos_horario.addWidget(etiqueta_fin, 0, 2)
@@ -399,6 +442,7 @@ class VisHorarios(QWidget):
         # ==================================================
 
         botones_formulario = QHBoxLayout()
+        self.layout_botones_formulario = botones_formulario
         botones_formulario.setSpacing(9)
 
         self.btn_guardar = QPushButton("+ Registrar horario")
@@ -430,6 +474,7 @@ class VisHorarios(QWidget):
             self.btn_limpiar
         ):
             boton.setMinimumHeight(39)
+            boton.setMinimumWidth(0)
 
         botones_formulario.addWidget(self.btn_guardar)
         botones_formulario.addWidget(self.btn_modificar)
@@ -632,6 +677,13 @@ class VisHorarios(QWidget):
 
         principal.addWidget(marco_tabla, 1)
 
+        # El formulario y la tabla conservan su altura natural en pantallas
+        # cortas; el usuario puede desplazarse sin que se monten los controles.
+        marco_formulario.setMinimumHeight(365)
+        contenedor.setMinimumWidth(0)
+        self.scroll_contenido.setWidget(contenedor)
+        raiz.addWidget(self.scroll_contenido)
+
         # ==================================================
         # CONEXIONES
         # ==================================================
@@ -664,6 +716,101 @@ class VisHorarios(QWidget):
         self.btn_eliminar.setEnabled(False)
 
         self.aplicar_estilos()
+        aplicar_seleccion_tabla(self.tabla)
+        self._reorganizar_interfaz(self.width())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._reorganizar_interfaz(event.size().width())
+
+    def _reorganizar_interfaz(self, ancho):
+        perfil = "compacto" if ancho < 680 else "medio" if ancho < 1050 else "amplio"
+        if perfil == self._ancho_reorganizado:
+            return
+        self._ancho_reorganizado = perfil
+
+        compacto = perfil == "compacto"
+        margen = 12 if compacto else 18 if perfil == "medio" else 25
+        self.layout_principal.setContentsMargins(
+            margen, 12 if compacto else 16 if perfil == "medio" else 22,
+            margen, 12 if compacto else 16 if perfil == "medio" else 22,
+        )
+        self.layout_principal.setSpacing(10 if compacto else 12 if perfil == "medio" else 16)
+
+        for tarjeta in self.widgets_indicadores:
+            self.layout_indicadores.removeWidget(tarjeta)
+        if compacto:
+            for fila, tarjeta in enumerate(self.widgets_indicadores):
+                self.layout_indicadores.addWidget(tarjeta, fila, 0)
+            columnas = 1
+        elif perfil == "medio":
+            self.layout_indicadores.addWidget(self.card_horarios, 0, 0)
+            self.layout_indicadores.addWidget(self.card_maestros, 0, 1)
+            self.layout_indicadores.addWidget(self.card_materias, 1, 0, 1, 2)
+            columnas = 2
+        else:
+            for columna, tarjeta in enumerate(self.widgets_indicadores):
+                self.layout_indicadores.addWidget(tarjeta, 0, columna)
+            columnas = 3
+        for columna in range(3):
+            self.layout_indicadores.setColumnStretch(
+                columna, 1 if columna < columnas else 0
+            )
+
+        for widget in self.widgets_campos:
+            self.layout_campos.removeWidget(widget)
+        if compacto:
+            self.layout_campos.addWidget(self.etiqueta_maestro, 0, 0)
+            self.layout_campos.addWidget(self.combo_maestro, 1, 0)
+            self.layout_campos.addWidget(self.etiqueta_materia, 2, 0)
+            self.layout_campos.addWidget(self.combo_materia, 3, 0)
+            self.layout_campos.setColumnStretch(0, 1)
+            self.layout_campos.setColumnStretch(1, 0)
+        else:
+            self.layout_campos.addWidget(self.etiqueta_maestro, 0, 0)
+            self.layout_campos.addWidget(self.etiqueta_materia, 0, 1)
+            self.layout_campos.addWidget(self.combo_maestro, 1, 0)
+            self.layout_campos.addWidget(self.combo_materia, 1, 1)
+            self.layout_campos.setColumnStretch(0, 1)
+            self.layout_campos.setColumnStretch(1, 1)
+
+        for widget in self.widgets_informacion:
+            self.layout_informacion.removeWidget(widget)
+        if compacto:
+            self.layout_informacion.addWidget(self.card_carrera, 0, 0)
+            self.layout_informacion.addWidget(self.card_cuatrimestre, 1, 0)
+            self.layout_informacion.setColumnStretch(0, 1)
+            self.layout_informacion.setColumnStretch(1, 0)
+        else:
+            self.layout_informacion.addWidget(self.card_carrera, 0, 0)
+            self.layout_informacion.addWidget(self.card_cuatrimestre, 0, 1)
+            self.layout_informacion.setColumnStretch(0, 1)
+            self.layout_informacion.setColumnStretch(1, 1)
+
+        for widget in self.widgets_horario:
+            self.layout_campos_horario.removeWidget(widget)
+        if compacto:
+            for fila, (etiqueta, control) in enumerate(
+                zip(self.widgets_horario[:3], self.widgets_horario[3:])
+            ):
+                self.layout_campos_horario.addWidget(etiqueta, fila * 2, 0)
+                self.layout_campos_horario.addWidget(control, fila * 2 + 1, 0)
+            self.layout_campos_horario.setColumnStretch(0, 1)
+            self.layout_campos_horario.setColumnStretch(1, 0)
+            self.layout_campos_horario.setColumnStretch(2, 0)
+        else:
+            for columna, etiqueta in enumerate(self.widgets_horario[:3]):
+                self.layout_campos_horario.addWidget(etiqueta, 0, columna)
+            for columna, control in enumerate(self.widgets_horario[3:]):
+                self.layout_campos_horario.addWidget(control, 1, columna)
+            for columna in range(3):
+                self.layout_campos_horario.setColumnStretch(columna, 1)
+
+        self.layout_botones_formulario.setDirection(
+            QBoxLayout.TopToBottom if compacto else QBoxLayout.LeftToRight
+        )
+        self.marco_formulario.setMinimumHeight(435 if compacto else 365)
+        self.lbl_periodo.setVisible(ancho >= 500)
 
     # ======================================================
     # CREAR ETIQUETA
@@ -853,6 +1000,14 @@ class VisHorarios(QWidget):
                 font-size: 12px;
             }
 
+            QComboBox QLineEdit {
+                color: #1E293B;
+                background: transparent;
+                border: none;
+                padding: 1px 4px;
+                min-height: 24px;
+            }
+
             QTimeEdit {
                 color: #003B73;
                 background-color: #FFFFFF;
@@ -968,19 +1123,104 @@ class VisHorarios(QWidget):
     # ======================================================
 
     def cargar_datos(self):
-
-        self.cargar_lista_maestros()
-        self.cargar_lista_materias()
-
+        conexion = None
+        try:
+            conexion = self.obtener_conexion_mysql()
+            self.cargar_lista_maestros(conexion)
+            self.cargar_lista_materias(conexion)
+            self.cargar_horarios(conexion)
+        except Exception as error:
+            QMessageBox.critical(
+                self,
+                "Error al cargar horarios",
+                f"No fue posible consultar los datos en MySQL:\n\n{error}",
+            )
+        finally:
+            if conexion:
+                conexion.close()
         self.actualizar_indicadores()
+
+    def aplicar_datos_iniciales(self, registros_maestros, registros_materias, registros_horarios):
+        """Pinta los tres conjuntos ya consultados en segundo plano."""
+        self.combo_maestro.blockSignals(True)
+        self.combo_materia.blockSignals(True)
+        try:
+            self.combo_maestro.clear()
+            self.maestros = []
+            for registro in registros_maestros or []:
+                numero = registro["id_maestro"]
+                identificador = self.convertir_numero_a_id(numero)
+                nombre = f"{registro['nombre']} {registro['apellido']}".strip()
+                self.maestros.append({
+                    "id": identificador,
+                    "id_maestro": numero,
+                    "nombre": registro["nombre"],
+                    "apellidos": registro["apellido"],
+                    "nombre_completo": nombre,
+                    "activo": True,
+                })
+                self.combo_maestro.addItem(f"{identificador} - {nombre}", numero)
+            if not self.maestros:
+                self.combo_maestro.addItem("No hay maestros activos", None)
+
+            self.combo_materia.clear()
+            self.materias = []
+            for registro in registros_materias or []:
+                materia = {
+                    "id": str(registro["id_materia"]),
+                    "id_materia": registro["id_materia"],
+                    "nombre": registro["nombre"],
+                    "carrera": registro["carrera"],
+                    "cuatrimestre": registro["cuatrimestre"],
+                    "activo": True,
+                }
+                self.materias.append(materia)
+                texto = (
+                    f"{materia['nombre']} | {materia['carrera']} | "
+                    f"{materia['cuatrimestre']}"
+                )
+                self.combo_materia.addItem(texto, registro["id_materia"])
+            if not self.materias:
+                self.combo_materia.addItem("No hay materias activas", None)
+        finally:
+            self.combo_maestro.blockSignals(False)
+            self.combo_materia.blockSignals(False)
+
+        self.horarios = []
+        for registro in registros_horarios or []:
+            nombre_maestro = (
+                f"{registro['nombre_maestro']} {registro['apellido_maestro']}"
+            ).strip()
+            self.horarios.append({
+                "id": str(registro["id_horario"]),
+                "id_maestro": registro["id_maestro"],
+                "id_materia": registro["id_materia"],
+                "maestro": nombre_maestro,
+                "id_maestro_texto": self.convertir_numero_a_id(registro["id_maestro"]),
+                "materia": registro["nombre_materia"],
+                "dia": registro["dia"],
+                "hora_inicio": str(registro["hora_inicio"])[:5],
+                "hora_fin": str(registro["hora_fin"])[:5],
+                "turno": registro["turno"],
+                "carrera": registro["carrera"],
+                "cuatrimestre": registro["cuatrimestre"],
+                "estado": registro["estado"],
+            })
+        self.horarios_filtrados = self.horarios.copy()
+        self.mostrar_horarios(self.horarios)
+        self.actualizar_indicadores()
+        self.id_seleccionado = None
+        self.actualizar_estado_botones()
+        self.actualizar_informacion_materia()
 
     # ======================================================
     # CARGAR MAESTROS DESDE MYSQL
     # ======================================================
 
-    def cargar_lista_maestros(self):
+    def cargar_lista_maestros(self, conexion_compartida=None):
 
-        conexion = None
+        cerrar_conexion = conexion_compartida is None
+        conexion = conexion_compartida
         cursor = None
 
         self.combo_maestro.clear()
@@ -988,7 +1228,8 @@ class VisHorarios(QWidget):
 
         try:
 
-            conexion = self.obtener_conexion_mysql()
+            if conexion is None:
+                conexion = self.obtener_conexion_mysql()
 
             cursor = conexion.cursor(dictionary=True)
 
@@ -1052,16 +1293,17 @@ class VisHorarios(QWidget):
             if cursor:
                 cursor.close()
 
-            if conexion:
+            if cerrar_conexion and conexion:
                 conexion.close()
 
     # ======================================================
     # CARGAR MATERIAS DESDE MYSQL
     # ======================================================
 
-    def cargar_lista_materias(self):
+    def cargar_lista_materias(self, conexion_compartida=None):
 
-        conexion = None
+        cerrar_conexion = conexion_compartida is None
+        conexion = conexion_compartida
         cursor = None
 
         self.combo_materia.clear()
@@ -1069,7 +1311,8 @@ class VisHorarios(QWidget):
 
         try:
 
-            conexion = self.obtener_conexion_mysql()
+            if conexion is None:
+                conexion = self.obtener_conexion_mysql()
 
             cursor = conexion.cursor(dictionary=True)
 
@@ -1133,7 +1376,7 @@ class VisHorarios(QWidget):
             if cursor:
                 cursor.close()
 
-            if conexion:
+            if cerrar_conexion and conexion:
                 conexion.close()
 
     # ======================================================
@@ -1399,6 +1642,11 @@ class VisHorarios(QWidget):
             identificador = cursor.lastrowid
 
             conexion.commit()
+            registrar_cambio(
+                "CREAR", "Horario", identificador,
+                f"Maestro {id_maestro} · materia {id_materia} · {dia} "
+                f"{inicio}-{fin}"
+            )
 
             QMessageBox.information(
                 self,
@@ -1433,14 +1681,16 @@ class VisHorarios(QWidget):
     # CARGAR HORARIOS DESDE MYSQL
     # ======================================================
 
-    def cargar_horarios(self):
+    def cargar_horarios(self, conexion_compartida=None):
 
-        conexion = None
+        cerrar_conexion = conexion_compartida is None
+        conexion = conexion_compartida
         cursor = None
 
         try:
 
-            conexion = self.obtener_conexion_mysql()
+            if conexion is None:
+                conexion = self.obtener_conexion_mysql()
 
             cursor = conexion.cursor(dictionary=True)
 
@@ -1550,7 +1800,7 @@ class VisHorarios(QWidget):
             if cursor:
                 cursor.close()
 
-            if conexion:
+            if cerrar_conexion and conexion:
                 conexion.close()
 
     # ======================================================
@@ -1798,9 +2048,11 @@ class VisHorarios(QWidget):
     def actualizar_estado_botones(self):
 
         seleccionado = self.id_seleccionado is not None
+        editable = not self.solo_lectura
 
-        self.btn_modificar.setEnabled(seleccionado)
-        self.btn_eliminar.setEnabled(seleccionado)
+        self.btn_guardar.setEnabled(editable)
+        self.btn_modificar.setEnabled(seleccionado and editable)
+        self.btn_eliminar.setEnabled(seleccionado and editable)
 
         if seleccionado:
 
@@ -1809,6 +2061,19 @@ class VisHorarios(QWidget):
         else:
 
             self.lbl_modo.setText("NUEVA ASIGNACIÓN")
+
+    def configurar_solo_lectura(self, solo_lectura):
+
+        self.solo_lectura = bool(solo_lectura)
+        self.actualizar_estado_botones()
+        for control in (
+            self.combo_maestro,
+            self.combo_materia,
+            self.combo_dia,
+            self.hora_inicio,
+            self.hora_fin,
+        ):
+            control.setEnabled(not self.solo_lectura)
 
     # ======================================================
     # MODIFICAR HORARIO
@@ -1922,6 +2187,11 @@ class VisHorarios(QWidget):
                     )
 
             conexion.commit()
+            registrar_cambio(
+                "ACTUALIZAR", "Horario", self.id_seleccionado,
+                f"Maestro {id_maestro} · materia {id_materia} · {dia} "
+                f"{inicio}-{fin}"
+            )
 
             QMessageBox.information(
                 self,
@@ -2005,6 +2275,10 @@ class VisHorarios(QWidget):
                 )
 
             conexion.commit()
+            registrar_cambio(
+                "DESACTIVAR", "Horario", self.id_seleccionado,
+                "Horario desactivado"
+            )
 
             QMessageBox.information(
                 self,
@@ -2041,7 +2315,6 @@ class VisHorarios(QWidget):
     def actualizar_listas(self):
 
         self.cargar_datos()
-        self.cargar_horarios()
 
         self.txt_buscar.clear()
 
@@ -2085,5 +2358,3 @@ class VisHorarios(QWidget):
     def showEvent(self, event):
 
         super().showEvent(event)
-
-        self.actualizar_listas()

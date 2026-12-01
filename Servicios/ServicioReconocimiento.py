@@ -2,12 +2,12 @@
 import cv2
 import json
 import numpy as np
-import onnxruntime as ort
 
 from pathlib import Path
 from datetime import datetime
 
 from Configuracion.ConexionMySQL import obtener_conexion
+from Configuracion.Rutas import ruta_datos_locales
 
 
 # =====================================================
@@ -21,7 +21,7 @@ RUTA_MODELOS = RUTA_PROYECTO / "Recursos" / "ModelosIA"
 RUTA_YUNET = RUTA_MODELOS / "yunet.onnx"
 RUTA_AURAFACE = RUTA_MODELOS / "auraface.onnx"
 
-RUTA_ROSTROS = RUTA_PROYECTO / "DatosLocales" / "Rostros"
+RUTA_ROSTROS = ruta_datos_locales() / "Rostros"
 
 # =====================================================
 # CONFIGURACIÓN
@@ -53,6 +53,7 @@ _tabla_embeddings_asegurada = False
 
 
 def cargar_modelos():
+    import onnxruntime as ort
 
     global _sesion_auraface
     global _detector_yunet
@@ -68,9 +69,13 @@ def cargar_modelos():
         )
 
     if _sesion_auraface is None:
-
+        opciones = ort.SessionOptions()
+        opciones.intra_op_num_threads = 2
+        opciones.inter_op_num_threads = 1
+        opciones.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         _sesion_auraface = ort.InferenceSession(
             str(RUTA_AURAFACE),
+            sess_options=opciones,
             providers=["CPUExecutionProvider"]
         )
 
@@ -221,6 +226,54 @@ def generar_embedding(imagen):
 # =====================================================
 # CARGAR CARACTERÍSTICAS GUARDADAS
 # =====================================================
+
+def maestro_tiene_embeddings(maestro_id):
+    """Indica si el maestro ya tiene su rostro registrado en MySQL."""
+
+    identificador = str(maestro_id).strip().upper()
+    if not identificador.startswith("MST-") or not identificador[4:].isdigit():
+        raise ValueError("El identificador del maestro no es válido.")
+
+    conexion = obtener_conexion()
+    if conexion is None:
+        raise ConnectionError("No fue posible consultar el registro facial en MySQL.")
+
+    cursor = None
+    try:
+        cursor = conexion.cursor()
+        asegurar_tabla_embeddings(conexion, cursor)
+        cursor.execute(
+            "SELECT 1 FROM tblEmbeddingsRostros "
+            "WHERE id_maestro = %s LIMIT 1",
+            (int(identificador[4:]),),
+        )
+        return cursor.fetchone() is not None
+    finally:
+        if cursor:
+            cursor.close()
+        conexion.close()
+
+
+def cargar_ids_maestros_con_embeddings():
+    """Devuelve los IDs de maestros que ya tienen rostro registrado."""
+
+    conexion = obtener_conexion()
+    if conexion is None:
+        raise ConnectionError("No fue posible consultar los registros faciales en MySQL.")
+
+    cursor = None
+    try:
+        cursor = conexion.cursor()
+        asegurar_tabla_embeddings(conexion, cursor)
+        cursor.execute("SELECT id_maestro FROM tblEmbeddingsRostros")
+        return {
+            f"MST-{int(registro[0]):04d}"
+            for registro in cursor.fetchall()
+        }
+    finally:
+        if cursor:
+            cursor.close()
+        conexion.close()
 
 def cargar_embeddings_guardados():
     """Carga los vectores faciales desde MySQL."""
@@ -420,6 +473,12 @@ def guardar_embeddings_guardados(datos):
 # =====================================================
 
 def generar_embeddings_maestro(maestro_id):
+
+    if maestro_tiene_embeddings(maestro_id):
+        raise ValueError(
+            "Este maestro ya tiene el rostro registrado. "
+            "No es necesario volver a procesarlo."
+        )
 
     carpeta = RUTA_ROSTROS / maestro_id
 

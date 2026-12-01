@@ -3,12 +3,25 @@
 import hashlib
 import hmac
 import secrets
+from threading import Lock
 
 from Configuracion.ConexionMySQL import obtener_conexion
+from Servicios.ServicioAuditoria import registrar_cambio
 
 
-ROLES = ("Administrador", "Director", "Control Escolar", "Consulta")
+ROLES = (
+    "Administrador",
+    "Director",
+    "Control Escolar",
+    "Prefecto",
+    "Coordinación Académica",
+    "Maestro",
+    "Recursos Humanos",
+    "Consulta",
+)
 ITERACIONES = 310000
+_tabla_usuarios_asegurada = False
+_lock_tabla_usuarios = Lock()
 
 
 def hash_password(password):
@@ -34,32 +47,42 @@ def verificar_password(password, almacenado):
 
 
 def asegurar_tabla_usuarios(conexion):
-    cursor = conexion.cursor()
-    try:
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS tblUsuarios (
-                idUsuario INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                nombre VARCHAR(120) NOT NULL,
-                usuario VARCHAR(80) NOT NULL UNIQUE,
-                password_hash VARCHAR(255) NOT NULL,
-                rol VARCHAR(40) NOT NULL,
-                activo TINYINT(1) NOT NULL DEFAULT 1,
-                creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-        """)
-        conexion.commit()
-        cursor.execute("SELECT COUNT(*) FROM tblUsuarios")
-        if cursor.fetchone()[0] == 0:
-            cursor.execute(
-                "INSERT INTO tblUsuarios "
-                "(nombre, usuario, password_hash, rol, activo) "
-                "VALUES (%s, %s, %s, %s, 1)",
-                ("Administrador", "admin", hash_password("Arkos2026!"),
-                 "Administrador")
-            )
+    global _tabla_usuarios_asegurada
+    if _tabla_usuarios_asegurada:
+        return
+
+    # La creación de esquema/usuario inicial solo hace falta una vez por
+    # proceso. Evita ejecutar DDL y COUNT(*) en cada inicio de sesión.
+    with _lock_tabla_usuarios:
+        if _tabla_usuarios_asegurada:
+            return
+        cursor = conexion.cursor()
+        try:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS tblUsuarios (
+                    idUsuario INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                    nombre VARCHAR(120) NOT NULL,
+                    usuario VARCHAR(80) NOT NULL UNIQUE,
+                    password_hash VARCHAR(255) NOT NULL,
+                    rol VARCHAR(40) NOT NULL,
+                    activo TINYINT(1) NOT NULL DEFAULT 1,
+                    creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            """)
             conexion.commit()
-    finally:
-        cursor.close()
+            cursor.execute("SELECT COUNT(*) FROM tblUsuarios")
+            if cursor.fetchone()[0] == 0:
+                cursor.execute(
+                    "INSERT INTO tblUsuarios "
+                    "(nombre, usuario, password_hash, rol, activo) "
+                    "VALUES (%s, %s, %s, %s, 1)",
+                    ("Administrador", "admin", hash_password("Arkos2026!"),
+                     "Administrador")
+                )
+                conexion.commit()
+            _tabla_usuarios_asegurada = True
+        finally:
+            cursor.close()
 
 
 def autenticar_usuario(usuario, password):
@@ -128,6 +151,8 @@ def guardar_usuario(nombre, usuario, rol, password=None, id_usuario=None):
                 "VALUES (%s, %s, %s, %s, 1)",
                 (nombre, usuario, hash_password(password), rol)
             )
+            id_cambio = cursor.lastrowid
+            accion = "CREAR"
         else:
             cursor.execute(
                 "UPDATE tblUsuarios SET nombre=%s, usuario=%s, rol=%s "
@@ -139,7 +164,13 @@ def guardar_usuario(nombre, usuario, rol, password=None, id_usuario=None):
                     "UPDATE tblUsuarios SET password_hash=%s WHERE idUsuario=%s",
                     (hash_password(password), id_usuario)
                 )
+            id_cambio = id_usuario
+            accion = "ACTUALIZAR"
         conexion.commit()
+        registrar_cambio(
+            accion, "Usuario", id_cambio,
+            f"{nombre} ({usuario}) · rol {rol}"
+        )
     except Exception:
         conexion.rollback()
         raise
@@ -175,7 +206,17 @@ def establecer_estado_usuario(id_usuario, activo):
             "UPDATE tblUsuarios SET activo=%s WHERE idUsuario=%s",
             (1 if activo else 0, id_usuario)
         )
+        cursor.execute(
+            "SELECT nombre, usuario, rol FROM tblUsuarios WHERE idUsuario=%s",
+            (id_usuario,)
+        )
+        cuenta = cursor.fetchone()
         conexion.commit()
+        if cuenta:
+            registrar_cambio(
+                "ACTIVAR" if activo else "DESACTIVAR", "Usuario", id_usuario,
+                f"{cuenta[0]} ({cuenta[1]}) · rol {cuenta[2]}"
+            )
     except Exception:
         conexion.rollback()
         raise

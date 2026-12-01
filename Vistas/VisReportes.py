@@ -12,9 +12,19 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QFrame,
     QScrollArea,
+    QPushButton,
+    QFileDialog,
+    QMessageBox,
 )
 from PySide6.QtGui import QPalette
 from PySide6.QtCore import Qt
+from datetime import date
+
+from Servicios.ServicioReportes import (
+    cargar_datos_reporte,
+    generar_pdf_reporte,
+    obtener_periodo_reporte_quincenal,
+)
 
 
 class VisReportes(QWidget):
@@ -158,6 +168,53 @@ class VisReportes(QWidget):
                 border-radius: 14px;
                 font-weight: 800;
             }
+
+            QFrame#panelGenerador {
+                background: #FFFFFF;
+                border: 1px solid #D8E3ED;
+                border-radius: 14px;
+            }
+
+            QLabel#tituloGenerador {
+                color: #143858;
+                font-size: 12pt;
+                font-weight: 800;
+            }
+
+            QLabel#ayudaGenerador {
+                color: #718096;
+                font-size: 9pt;
+            }
+
+            QLabel#fechaReporte {
+                min-height: 36px;
+                min-width: 130px;
+                padding: 8px;
+                color: #1B2E43;
+                background: #FFFFFF;
+                border: 1px solid #CBD5E1;
+                border-radius: 6px;
+                qproperty-alignment: AlignCenter;
+            }
+
+            QPushButton#botonGenerarReporte {
+                min-height: 40px;
+                padding: 0 17px;
+                color: #FFFFFF;
+                background: #14598C;
+                border: none;
+                border-radius: 7px;
+                font-weight: 800;
+            }
+
+            QPushButton#botonGenerarReporte:hover {
+                background: #0B4776;
+            }
+
+            QLabel#estadoGenerador {
+                color: #526B82;
+                font-size: 9pt;
+            }
         """)
 
     def crear_interfaz(self):
@@ -190,12 +247,152 @@ class VisReportes(QWidget):
         layout.setSpacing(22)
 
         layout.addWidget(self.crear_encabezado())
+        layout.addWidget(self.crear_panel_generador())
         layout.addWidget(self.crear_seccion_reportes())
         layout.addWidget(self.crear_resumen())
         layout.addStretch(1)
 
         scroll.setWidget(contenido)
         principal.addWidget(scroll)
+
+    def crear_panel_generador(self):
+        panel = QFrame()
+        panel.setObjectName("panelGenerador")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(19, 16, 19, 16)
+        layout.setSpacing(11)
+
+        titulo = QLabel("Generar reporte de incidencias")
+        titulo.setObjectName("tituloGenerador")
+        ayuda = QLabel(
+            "La quincena se detecta automáticamente. El PDF reúne faltas y retardos, y después las clases cubiertas."
+        )
+        ayuda.setObjectName("ayudaGenerador")
+        ayuda.setWordWrap(True)
+        layout.addWidget(titulo)
+        layout.addWidget(ayuda)
+
+        filtros = QHBoxLayout()
+        filtros.setSpacing(9)
+        self.fecha_inicio_reporte = None
+        self.fecha_fin_reporte = None
+        self.lbl_fecha_inicio_reporte = QLabel()
+        self.lbl_fecha_inicio_reporte.setObjectName("fechaReporte")
+        self.lbl_fecha_fin_reporte = QLabel()
+        self.lbl_fecha_fin_reporte.setObjectName("fechaReporte")
+
+        filtros.addWidget(QLabel("Desde"))
+        filtros.addWidget(self.lbl_fecha_inicio_reporte)
+        filtros.addWidget(QLabel("Hasta"))
+        filtros.addWidget(self.lbl_fecha_fin_reporte)
+        filtros.addStretch(1)
+
+        self.btn_generar_reporte = QPushButton("GENERAR REPORTE PDF")
+        self.btn_generar_reporte.setObjectName("botonGenerarReporte")
+        self.btn_generar_reporte.clicked.connect(self.generar_reporte)
+        filtros.addWidget(self.btn_generar_reporte)
+        layout.addLayout(filtros)
+
+        self.lbl_estado_generador = QLabel(
+            "Selecciona el periodo que quieres reportar."
+        )
+        self.lbl_estado_generador.setObjectName("estadoGenerador")
+        layout.addWidget(self.lbl_estado_generador)
+        self.lbl_periodo_quincenal = QLabel("")
+        self.lbl_periodo_quincenal.setObjectName("ayudaGenerador")
+        self.lbl_periodo_quincenal.setWordWrap(True)
+        layout.addWidget(self.lbl_periodo_quincenal)
+        self.actualizar_quincena_automatica()
+        return panel
+
+    def actualizar_quincena_automatica(self):
+        periodo = obtener_periodo_reporte_quincenal(date.today())
+        self.fecha_inicio_reporte = periodo["inicio"]
+        self.fecha_fin_reporte = periodo["fin"]
+        if hasattr(self, "lbl_fecha_inicio_reporte"):
+            self.lbl_fecha_inicio_reporte.setText(
+                self.fecha_inicio_reporte.strftime("%d/%m/%Y")
+            )
+            self.lbl_fecha_fin_reporte.setText(
+                self.fecha_fin_reporte.strftime("%d/%m/%Y")
+            )
+        self.actualizar_mensaje_periodo()
+
+    def actualizar_mensaje_periodo(self, *_):
+        if not self.fecha_inicio_reporte or not self.fecha_fin_reporte:
+            return
+        inicio = self.fecha_inicio_reporte
+        fin = self.fecha_fin_reporte
+        periodo_pago = obtener_periodo_reporte_quincenal(fin)
+        if periodo_pago["inicio"] == inicio and periodo_pago["fin"] == fin:
+            texto_pago = (
+                f"Pago programado: {periodo_pago['pago_programado'].strftime('%d/%m/%Y')}. "
+            )
+            if periodo_pago["pago_ajustado"] != periodo_pago["pago_programado"]:
+                texto_pago += (
+                    "Se adelanta al viernes "
+                    f"{periodo_pago['pago_ajustado'].strftime('%d/%m/%Y')} por fin de semana. "
+                )
+            texto_pago += (
+                "Envía el reporte el día anterior al pago ajustado."
+            )
+        else:
+            texto_pago = "El reporte se envía un día antes del pago quincenal."
+        self.lbl_periodo_quincenal.setText(
+            f"Periodo del reporte: {inicio.strftime('%d/%m/%Y')} al "
+            f"{fin.strftime('%d/%m/%Y')}. {texto_pago}"
+        )
+
+    def generar_reporte(self):
+        self.actualizar_quincena_automatica()
+        inicio_qdate = self.fecha_inicio_reporte
+        fin_qdate = self.fecha_fin_reporte
+
+        nombre_archivo = (
+            "Reporte de faltas maestros del día "
+            f"{inicio_qdate.strftime('%d-%m-%Y')} al día "
+            f"{fin_qdate.strftime('%d-%m-%Y')}.pdf"
+        )
+        ruta, _ = QFileDialog.getSaveFileName(
+            self,
+            "Guardar reporte PDF",
+            nombre_archivo,
+            "Documento PDF (*.pdf)",
+        )
+        if not ruta:
+            return
+        if not ruta.lower().endswith(".pdf"):
+            ruta += ".pdf"
+
+        self.btn_generar_reporte.setEnabled(False)
+        self.lbl_estado_generador.setText("Consultando incidencias y preparando el PDF...")
+        try:
+            inicio = inicio_qdate.strftime("%Y-%m-%d")
+            fin = fin_qdate.strftime("%Y-%m-%d")
+            datos = cargar_datos_reporte(inicio, fin)
+            total_incidencias, total_cubiertas = generar_pdf_reporte(
+                ruta, datos, inicio_qdate, fin_qdate,
+            )
+            self.lbl_estado_generador.setText(
+                f"Reporte guardado. {total_incidencias} faltas/retardos y "
+                f"{total_cubiertas} clases cubiertas."
+            )
+            QMessageBox.information(
+                self,
+                "Reporte generado",
+                f"El PDF se guardó correctamente en:\n{ruta}\n\n"
+                f"Incidencias: {total_incidencias}\n"
+                f"Clases cubiertas: {total_cubiertas}",
+            )
+        except Exception as error:
+            self.lbl_estado_generador.setText("No se pudo generar el reporte.")
+            QMessageBox.critical(
+                self,
+                "Error al generar el reporte",
+                f"No se pudo consultar o generar el PDF.\n\n{error}",
+            )
+        finally:
+            self.btn_generar_reporte.setEnabled(True)
 
     def crear_encabezado(self):
         hero = QFrame()
@@ -252,7 +449,7 @@ class VisReportes(QWidget):
         fila.addWidget(icono)
         fila.addStretch(1)
 
-        estado = QLabel("SIN DATOS")
+        estado = QLabel("INCLUIDO EN PDF")
         estado.setObjectName("etiquetaEstadoReporte")
         fila.addWidget(estado, 0, Qt.AlignVCenter)
 
@@ -278,7 +475,7 @@ class VisReportes(QWidget):
         titulo = QLabel("Categorías de reporte")
         titulo.setObjectName("tituloSeccionReportes")
         descripcion = QLabel(
-            "La información de cada categoría se mostrará en este espacio."
+            "Secciones que se preparan con el periodo seleccionado."
         )
         descripcion.setObjectName("descripcionSeccion")
 
@@ -293,10 +490,9 @@ class VisReportes(QWidget):
         tarjetas.setColumnStretch(1, 1)
 
         elementos = [
-            ("AS", "Asistencia", "Resumen de registros de asistencia."),
-            ("RE", "Retardos", "Vista de puntualidad y llegadas tardías."),
-            ("FA", "Faltas", "Resumen de incidencias y ausencias."),
-            ("DO", "Personal docente", "Información general del personal."),
+            ("FA", "Faltas", "Fecha, duración de clase, programa y motivo."),
+            ("RE", "Retardos", "Minutos u horas de demora y observación."),
+            ("DO", "Clases cubiertas", "Maestro ausente, duración y quién cubrió."),
         ]
 
         for indice, datos in enumerate(elementos):
@@ -326,7 +522,7 @@ class VisReportes(QWidget):
         titulo = QLabel("Vista de reportes")
         titulo.setObjectName("tituloResumen")
         descripcion = QLabel(
-            "Esta pantalla presenta el diseño de la sección; los datos se integrarán después."
+            "El PDF incluye faltas, retardos, duración de clase, programa académico, motivos y maestros suplentes."
         )
         descripcion.setObjectName("textoResumen")
         descripcion.setWordWrap(True)

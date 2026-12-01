@@ -28,6 +28,9 @@ from Servicios.ServicioAlmacenamiento import (
     cargar_maestros,
     eliminar_maestro as borrar_maestro,
 )
+from Servicios.ServicioReconocimiento import cargar_ids_maestros_con_embeddings
+from Estilos.SeleccionTablas import aplicar_seleccion_tabla
+from Controladores.ControlReconocimiento import invalidar_cache_reconocimiento
 
 
 class VisMaestros(QWidget):
@@ -40,9 +43,9 @@ class VisMaestros(QWidget):
         super().__init__()
 
         self.maestros = []
+        self.solo_lectura = False
 
         self.crear_interfaz()
-        self.actualizar_lista()
 
     # =====================================================
     # INTERFAZ PRINCIPAL
@@ -315,6 +318,7 @@ class VisMaestros(QWidget):
                 height: 0px;
             }
         """)
+        aplicar_seleccion_tabla(self.tabla)
 
         self.tabla.setSizePolicy(
             QSizePolicy.Expanding,
@@ -551,12 +555,21 @@ class VisMaestros(QWidget):
 
     def actualizar_lista(self):
 
+        invalidar_cache_reconocimiento()
+
         try:
 
             maestros = cargar_maestros()
 
             if maestros is None:
                 maestros = []
+
+            ids_con_rostro = cargar_ids_maestros_con_embeddings()
+            for maestro in maestros:
+                maestro["rostro_registrado"] = (
+                    str(maestro.get("id", "")).strip().upper()
+                    in ids_con_rostro
+                )
 
             self.maestros = maestros
 
@@ -581,6 +594,25 @@ class VisMaestros(QWidget):
                 "Error al cargar maestros",
                 f"No se pudo consultar MySQL:\n\n{error}"
             )
+
+    def aplicar_maestros_cargados(self, maestros, ids_con_rostro):
+        """Actualiza la vista con resultados obtenidos en un hilo de trabajo."""
+        invalidar_cache_reconocimiento()
+        self.maestros = maestros or []
+        for maestro in self.maestros:
+            maestro["rostro_registrado"] = (
+                str(maestro.get("id", "")).strip().upper()
+                in ids_con_rostro
+            )
+        self.txt_buscar.clear()
+        self.actualizar_indicadores()
+        self.mostrar_maestros_en_tabla(self.maestros)
+        self.tabla.clearSelection()
+        self.tabla.setCurrentCell(-1, -1)
+        self.actualizar_botones()
+        self.lbl_estado.setText(
+            "Selecciona un maestro para ver sus acciones disponibles."
+        )
 
     # =====================================================
     # ACTUALIZAR INDICADORES
@@ -750,12 +782,21 @@ class VisMaestros(QWidget):
 
         seleccionado = maestro is not None
 
-        self.btn_editar.setEnabled(seleccionado)
+        puede_editar = seleccionado and not self.solo_lectura
+        self.btn_editar.setEnabled(puede_editar)
 
-        self.btn_rostro.setEnabled(
-            seleccionado and maestro.get("activo", True)
+        activo = seleccionado and maestro.get("activo", True)
+        rostro_registrado = seleccionado and maestro.get("rostro_registrado", False)
+        self.btn_rostro.setEnabled(puede_editar and activo)
+        self.btn_rostro.setText(
+            "VER / RESPALDAR ROSTRO" if rostro_registrado else "REGISTRAR ROSTRO"
         )
-        self.btn_eliminar.setEnabled(seleccionado)
+        self.btn_rostro.setToolTip(
+            "El rostro ya está registrado. Puedes consultar sus fotos y respaldarlas."
+            if rostro_registrado
+            else "Registrar las fotografías y vectores faciales del maestro."
+        )
+        self.btn_eliminar.setEnabled(puede_editar)
 
         if seleccionado:
 
@@ -771,6 +812,12 @@ class VisMaestros(QWidget):
             self.lbl_estado.setText(
                 "Selecciona un maestro para ver sus acciones disponibles."
             )
+
+    def configurar_solo_lectura(self, solo_lectura):
+
+        self.solo_lectura = bool(solo_lectura)
+        self.btn_nuevo.setEnabled(not self.solo_lectura)
+        self.actualizar_botones()
 
     # =====================================================
     # ABRIR EDICIÓN
@@ -822,10 +869,27 @@ class VisMaestros(QWidget):
 
             return
 
+        # Consultar de nuevo para evitar permitir un segundo registro si el estado
+        # de la tabla cambió desde la última actualización de la lista.
+        try:
+            from Servicios.ServicioReconocimiento import maestro_tiene_embeddings
+            rostro_registrado = maestro_tiene_embeddings(maestro.get("id"))
+        except Exception as error:
+            QMessageBox.critical(
+                self,
+                "No se pudo verificar el rostro",
+                f"No se consultó el registro facial en MySQL. Intenta de nuevo.\n\n{error}"
+            )
+            return
+
+        maestro["rostro_registrado"] = rostro_registrado
+        self.actualizar_botones()
+
         self.registro_rostro_solicitado.emit({
             "id": maestro.get("id"),
             "nombre": maestro.get("nombre"),
-            "apellidos": maestro.get("apellidos")
+            "apellidos": maestro.get("apellidos"),
+            "rostro_registrado": rostro_registrado,
         })
 
     def eliminar_maestro_seleccionado(self):

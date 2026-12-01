@@ -1,0 +1,9 @@
+{
+  "host": "gateway01.us-west-2.prod.aws.tidbcloud.com",
+  "port": 4000,
+  "database": "arkos",
+  "user": "TU_USUARIO_TIDB",
+  "password": "TU_CONTRASENA_TIDB",
+  "ssl_ca": "C:/Users/TU_USUARIO/Downloads/isrgrootx1.pem",
+  "connection_timeout": 10
+}

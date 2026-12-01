@@ -1,5 +1,6 @@
 
 import numpy as np
+from time import monotonic
 
 from Servicios.ServicioReconocimiento import (
     generar_embedding,
@@ -17,6 +18,31 @@ from Servicios.ServicioAlmacenamiento import (
 
 # Umbral provisional. Se ajustará con pruebas reales.
 UMBRAL_SIMILITUD = 0.45
+CACHE_RECONOCIMIENTO_SEGUNDOS = 30
+_cache_reconocimiento = None
+_cache_actualizado = 0.0
+
+
+def invalidar_cache_reconocimiento():
+    """Fuerza a volver a leer rostros y maestros desde la próxima detección."""
+    global _cache_reconocimiento, _cache_actualizado
+    _cache_reconocimiento = None
+    _cache_actualizado = 0.0
+
+
+def _obtener_datos_reconocimiento():
+    global _cache_reconocimiento, _cache_actualizado
+    ahora = monotonic()
+    if (
+        _cache_reconocimiento is None
+        or ahora - _cache_actualizado >= CACHE_RECONOCIMIENTO_SEGUNDOS
+    ):
+        _cache_reconocimiento = (
+            cargar_embeddings_guardados(),
+            obtener_maestros_activos(),
+        )
+        _cache_actualizado = ahora
+    return _cache_reconocimiento
 
 
 # =====================================================
@@ -91,7 +117,7 @@ def reconocer_imagen(imagen):
         )
 
         # Cargar características guardadas.
-        embeddings_guardados = cargar_embeddings_guardados()
+        embeddings_guardados, maestros = _obtener_datos_reconocimiento()
 
         if not embeddings_guardados:
 
@@ -101,8 +127,6 @@ def reconocer_imagen(imagen):
             }
 
         # Consultar maestros activos.
-        maestros = obtener_maestros_activos()
-
         mejor_id = None
         mejor_similitud = -1.0
 

@@ -2,18 +2,15 @@
 import cv2
 from pathlib import Path
 import re
+from Configuracion.Rutas import ruta_datos_locales
 
 
 # =====================================
 # RUTAS
 # =====================================
 
-RUTA_PROYECTO = Path(__file__).resolve().parent.parent
-
 RUTA_ROSTROS = (
-    RUTA_PROYECTO /
-    "DatosLocales" /
-    "Rostros"
+    ruta_datos_locales() / "Rostros"
 )
 
 

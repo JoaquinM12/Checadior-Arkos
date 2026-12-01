@@ -29,6 +29,8 @@ from PySide6.QtGui import QColor
 from mysql.connector import Error
 
 from Configuracion.ConexionMySQL import obtener_conexion
+from Estilos.SeleccionTablas import aplicar_seleccion_tabla
+from Servicios.ServicioAuditoria import registrar_cambio
 
 
 # ==========================================================
@@ -69,9 +71,9 @@ class VisMaterias(QWidget):
 
         self.materias = []
         self.materia_seleccionada = None
+        self.solo_lectura = False
 
         self.crear_interfaz()
-        self.cargar_lista_materias()
 
     # ======================================================
     # CONEXION MYSQL
@@ -553,6 +555,7 @@ class VisMaterias(QWidget):
         )
 
         self.aplicar_estilos()
+        aplicar_seleccion_tabla(self.tabla)
         self.actualizar_estado_botones()
 
     # ======================================================
@@ -845,6 +848,19 @@ class VisMaterias(QWidget):
             if conexion:
                 conexion.close()
 
+    def aplicar_materias_cargadas(self, registros):
+        """Pinta resultados de MySQL recibidos desde el cargador asíncrono."""
+        self.materias = [
+            materia
+            for registro in (registros or [])
+            if (materia := self.convertir_materia(registro)) is not None
+        ]
+        self.actualizar_indicadores()
+        self.mostrar_materias_en_tabla(self.materias)
+        self.materia_seleccionada = None
+        self.actualizar_estado_botones()
+        self.lbl_estado.setText("Materias cargadas correctamente desde MySQL.")
+
     # ======================================================
     # MOSTRAR MATERIAS
     # ======================================================
@@ -1077,14 +1093,27 @@ class VisMaterias(QWidget):
             and self.materia_seleccionada.get("activo", True)
         )
 
-        self.btn_modificar.setEnabled(activa)
-        self.btn_desactivar.setEnabled(activa)
-        self.btn_eliminar.setEnabled(seleccionada)
+        editable = not self.solo_lectura
+        self.btn_registrar.setEnabled(editable)
+        self.btn_modificar.setEnabled(activa and editable)
+        self.btn_desactivar.setEnabled(activa and editable)
+        self.btn_eliminar.setEnabled(seleccionada and editable)
 
         if seleccionada:
             self.lbl_modo.setText("MATERIA SELECCIONADA")
         else:
             self.lbl_modo.setText("NUEVO REGISTRO")
+
+    def configurar_solo_lectura(self, solo_lectura):
+
+        self.solo_lectura = bool(solo_lectura)
+        self.actualizar_estado_botones()
+        for control in (
+            self.txt_nombre,
+            self.cmb_carrera,
+            self.cmb_cuatrimestre,
+        ):
+            control.setEnabled(not self.solo_lectura)
 
     # ======================================================
     # REGISTRAR MATERIA EN MYSQL
@@ -1133,6 +1162,10 @@ class VisMaterias(QWidget):
             identificador = cursor.lastrowid
 
             conexion.commit()
+            registrar_cambio(
+                "CREAR", "Materia", identificador,
+                f"{nombre} · {carrera} · cuatrimestre {cuatrimestre}"
+            )
 
             QMessageBox.information(
                 self,
@@ -1251,6 +1284,11 @@ class VisMaterias(QWidget):
                     )
 
             conexion.commit()
+            registrar_cambio(
+                "ACTUALIZAR", "Materia", self.materia_seleccionada.get("id"),
+                f"{nombre} · {self.cmb_carrera.currentData()} · "
+                f"cuatrimestre {self.cmb_cuatrimestre.currentText()}"
+            )
 
             QMessageBox.information(
                 self,
@@ -1350,6 +1388,10 @@ class VisMaterias(QWidget):
                     )
 
             conexion.commit()
+            registrar_cambio(
+                "DESACTIVAR", "Materia", self.materia_seleccionada.get("id"),
+                nombre
+            )
 
             QMessageBox.information(
                 self,
@@ -1461,6 +1503,7 @@ class VisMaterias(QWidget):
                 )
 
             conexion.commit()
+            registrar_cambio("ELIMINAR", "Materia", identificador, nombre)
 
             QMessageBox.information(
                 self,

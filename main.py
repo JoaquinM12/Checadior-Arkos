@@ -2,11 +2,12 @@
 import sys
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon
 
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
-    QStackedWidget
+    QStackedWidget,
 )
 
 from Vistas.VisLogin import VisLogin
@@ -15,11 +16,12 @@ from Configuracion.EstilosDialogos import (
     ESTILO_DIALOGOS,
     TraductorBotonesMensaje,
 )
+from Configuracion.Rutas import ruta_recurso
 
 
 class ArkosChecador(QMainWindow):
 
-    def __init__(self):
+    def __init__(self, icono=None):
         super().__init__()
 
         # =====================================
@@ -27,8 +29,14 @@ class ArkosChecador(QMainWindow):
         # =====================================
 
         self.setWindowTitle("ARKOS CHECADOR")
-        self.resize(1250, 780)
-        self.setMinimumSize(1050, 650)
+        if icono is not None:
+            self.setWindowIcon(icono)
+        pantalla = QApplication.primaryScreen()
+        area = pantalla.availableGeometry() if pantalla else None
+        ancho_disponible = area.width() if area else 1250
+        alto_disponible = area.height() if area else 780
+        self.setMinimumSize(min(830, ancho_disponible), min(420, alto_disponible))
+        self.resize(min(1250, ancho_disponible), min(780, alto_disponible))
 
         # =====================================
         # CONTENEDOR PRINCIPAL
@@ -51,9 +59,7 @@ class ArkosChecador(QMainWindow):
         # CONEXIONES
         # =====================================
 
-        self.login.login_exitoso.connect(
-            self.mostrar_inicio
-        )
+        self.login.login_exitoso.connect(self.mostrar_inicio)
 
         self.inicio.cerrar_sesion_solicitado.connect(
             self.mostrar_login
@@ -62,11 +68,14 @@ class ArkosChecador(QMainWindow):
         # Mostrar login al iniciar
         self.mostrar_login()
 
+
     # =====================================
     # MOSTRAR LOGIN
     # =====================================
 
     def mostrar_login(self):
+
+        self.inicio.preparar_cierre_sesion()
 
         # Regresar a Inicio dentro del menú
         self.inicio.paginas.setCurrentIndex(0)
@@ -82,7 +91,14 @@ class ArkosChecador(QMainWindow):
     # MOSTRAR PANEL PRINCIPAL
     # =====================================
 
-    def mostrar_inicio(self):
+    def mostrar_inicio(self, cuenta):
+
+        if not self.inicio.iniciar_sesion(cuenta):
+            self.login.lbl_error.setText(
+                "La cuenta tiene un rol sin permisos configurados. "
+                "Contacta al administrador."
+            )
+            return
 
         self.contenedor.setCurrentWidget(
             self.inicio
@@ -97,11 +113,15 @@ if __name__ == "__main__":
 
     QApplication.setAttribute(Qt.AA_DontUseNativeDialogs, True)
     app = QApplication(sys.argv)
+    icono_arkos = QIcon(
+        str(ruta_recurso("Recursos", "ArkosChecadorIcono.png"))
+    )
+    app.setWindowIcon(icono_arkos)
     app.setStyleSheet(ESTILO_DIALOGOS)
     traductor_botones = TraductorBotonesMensaje(app)
     app.installEventFilter(traductor_botones)
 
-    ventana = ArkosChecador()
-    ventana.show()
+    ventana = ArkosChecador(icono_arkos)
+    ventana.showMaximized()
 
     sys.exit(app.exec())

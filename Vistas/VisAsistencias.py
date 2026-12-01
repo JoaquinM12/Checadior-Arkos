@@ -33,6 +33,7 @@ from Servicios.ServicioAsistencias import (
     actualizar_asistencia,
     eliminar_asistencia
 )
+from Estilos.SeleccionTablas import aplicar_seleccion_tabla
 
 
 class VisAsistencias(QWidget):
@@ -42,13 +43,13 @@ class VisAsistencias(QWidget):
 
         self.id_asistencia_seleccionada = None
         self.registros = []
+        self.solo_lectura = False
 
         self.setWindowTitle("ARKOS - Asistencias")
-        self.setMinimumSize(1050, 680)
+        self.setMinimumSize(640, 420)
 
         self.crear_interfaz()
         self.aplicar_estilos()
-        self.cargar_datos()
 
     # ======================================================
     # INTERFAZ PRINCIPAL
@@ -167,7 +168,7 @@ class VisAsistencias(QWidget):
             QDate.currentDate().addMonths(-1)
         )
 
-        self.fecha_inicio.setMinimumWidth(135)
+        self.fecha_inicio.setMinimumWidth(110)
         self.fecha_inicio.setFixedHeight(40)
 
         # FECHA FINAL
@@ -180,7 +181,7 @@ class VisAsistencias(QWidget):
             QDate.currentDate()
         )
 
-        self.fecha_fin.setMinimumWidth(135)
+        self.fecha_fin.setMinimumWidth(110)
         self.fecha_fin.setFixedHeight(40)
 
         # ESTADO
@@ -193,7 +194,7 @@ class VisAsistencias(QWidget):
             "RETARDO"
         ])
 
-        self.combo_estado.setMinimumWidth(145)
+        self.combo_estado.setMinimumWidth(115)
         self.combo_estado.setFixedHeight(40)
 
         # BUSCADOR
@@ -205,7 +206,7 @@ class VisAsistencias(QWidget):
         )
 
         self.buscar_texto.setClearButtonEnabled(True)
-        self.buscar_texto.setMinimumWidth(190)
+        self.buscar_texto.setMinimumWidth(145)
         self.buscar_texto.setFixedHeight(40)
 
         self.buscar_texto.returnPressed.connect(
@@ -286,6 +287,7 @@ class VisAsistencias(QWidget):
 
         self.tabla = QTableWidget()
         self.tabla.setObjectName("tablaAsistencias")
+        aplicar_seleccion_tabla(self.tabla)
 
         self.tabla.setColumnCount(9)
 
@@ -484,6 +486,10 @@ class VisAsistencias(QWidget):
                 "Error",
                 f"No fue posible cargar las asistencias:\n{error}"
             )
+
+    def aplicar_asistencias_cargadas(self, registros):
+        self.registros = registros or []
+        self.mostrar_registros(self.registros)
 
     # ======================================================
     # MOSTRAR REGISTROS
@@ -795,8 +801,14 @@ class VisAsistencias(QWidget):
             self.id_asistencia_seleccionada is not None
         )
 
-        self.btn_actualizar.setEnabled(seleccionado)
-        self.btn_eliminar.setEnabled(seleccionado)
+        editable = seleccionado and not self.solo_lectura
+        self.btn_actualizar.setEnabled(editable)
+        self.btn_eliminar.setEnabled(editable)
+
+    def configurar_solo_lectura(self, solo_lectura):
+
+        self.solo_lectura = bool(solo_lectura)
+        self.seleccionar_registro()
 
     # ======================================================
     # MODIFICAR ASISTENCIA

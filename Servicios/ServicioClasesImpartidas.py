@@ -444,12 +444,7 @@ def registrar_clase_impartida(
             "La fecha de reconocimiento no es válida."
         )
 
-    temas = str(temas).strip()
-
-    if not temas:
-        raise ValueError(
-            "Debes escribir los temas impartidos."
-        )
+    temas = str(temas or "").strip()
 
     id_maestro = maestro.get("id")
 
@@ -480,7 +475,10 @@ def registrar_clase_impartida(
     else:
         estado = "ASISTENCIA"
 
-    observaciones = f"Temas impartidos:\n{temas}"
+    observaciones = (
+        f"Temas impartidos:\n{temas}"
+        if temas else ""
+    )
 
     if len(observaciones) > 500:
         raise ValueError(

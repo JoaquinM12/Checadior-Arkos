@@ -1,0 +1,9 @@
+{
+  "host": "gateway01.us-west-2.prod.aws.tidbcloud.com",
+  "port": 4000,
+  "database": "arkos",
+  "user": "3E8XKpDesvL5X21.root",
+  "password": "oRzuWzlxjldO4aiq",
+  "ssl_ca": "isrgrootx1.pem",
+  "connection_timeout": 10
+}

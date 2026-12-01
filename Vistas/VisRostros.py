@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QMessageBox
 )
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal, QThread
 from PySide6.QtGui import QImage, QPixmap
 
 from Servicios.ServicioRostros import (
@@ -18,6 +18,34 @@ from Servicios.ServicioRostros import (
 from Servicios.ServicioReconocimiento import (
     generar_embeddings_maestro
 )
+from Controladores.ControlReconocimiento import invalidar_cache_reconocimiento
+
+from Servicios.ServicioDropbox import (
+    respaldar_fotografias_maestro
+)
+from Servicios.ServicioAuditoria import registrar_cambio
+
+
+_TRABAJADORES_DROPBOX = set()
+
+
+class TrabajadorRespaldoDropbox(QThread):
+
+    terminado = Signal(bool, str)
+
+    def __init__(self, maestro_id):
+        super().__init__()
+        self.maestro_id = maestro_id
+
+    def run(self):
+        try:
+            cantidad = respaldar_fotografias_maestro(self.maestro_id)
+            self.terminado.emit(
+                True,
+                f"Se respaldaron {cantidad} fotografías en Dropbox."
+            )
+        except Exception as error:
+            self.terminado.emit(False, str(error))
 
 
 class VisRostros(QWidget):
@@ -30,6 +58,7 @@ class VisRostros(QWidget):
         super().__init__()
 
         self.maestro = maestro
+        self.maestro_ya_registrado = bool(maestro.get("rostro_registrado", False))
 
         self.camara = None
         self.frame_actual = None
@@ -38,6 +67,8 @@ class VisRostros(QWidget):
         self.procesando = False
         self.registro_completado = False
         self.cantidad_fotografias = 0
+        self.trabajador_dropbox = None
+        self.respaldo_en_curso = False
 
         self.detector_rostros = None
 
@@ -93,7 +124,10 @@ class VisRostros(QWidget):
         layout.setContentsMargins(35, 25, 35, 25)
         layout.setSpacing(15)
 
-        titulo = QLabel("REGISTRO FACIAL DE MAESTROS")
+        titulo = QLabel(
+            "ROSTRO REGISTRADO" if self.maestro_ya_registrado
+            else "REGISTRO FACIAL DE MAESTROS"
+        )
         titulo.setAlignment(Qt.AlignCenter)
 
         titulo.setStyleSheet("""
@@ -123,7 +157,7 @@ class VisRostros(QWidget):
 
         self.chk_autorizacion = QCheckBox(
             "Confirmo que el docente fue informado y autorizó "
-            "el registro de sus fotografías faciales."
+            "el registro y respaldo de sus fotografías faciales en Dropbox."
         )
 
         self.chk_autorizacion.stateChanged.connect(
@@ -132,7 +166,7 @@ class VisRostros(QWidget):
 
         self.lbl_camara = QLabel("La cámara está detenida")
         self.lbl_camara.setAlignment(Qt.AlignCenter)
-        self.lbl_camara.setMinimumSize(640, 380)
+        self.lbl_camara.setMinimumSize(320, 240)
 
         self.lbl_camara.setStyleSheet("""
             background-color: #1C1C1C;
@@ -142,7 +176,9 @@ class VisRostros(QWidget):
         """)
 
         self.lbl_estado = QLabel(
-            "Marca la autorización para comenzar."
+            "Este maestro ya tiene su rostro registrado. Puedes respaldar sus fotografías."
+            if self.maestro_ya_registrado
+            else "Marca la autorización para comenzar."
         )
 
         self.lbl_estado.setAlignment(Qt.AlignCenter)
@@ -170,6 +206,7 @@ class VisRostros(QWidget):
         self.btn_capturar = QPushButton("CAPTURAR ROSTRO")
         self.btn_detener = QPushButton("DETENER CÁMARA")
         self.btn_procesar = QPushButton("PROCESAR REGISTRO FACIAL")
+        self.btn_respaldar = QPushButton("RESPALDAR EN DROPBOX")
         self.btn_volver = QPushButton("VOLVER")
 
         lista_botones = [
@@ -266,14 +303,40 @@ class VisRostros(QWidget):
             }
         """)
 
+        self.btn_respaldar.setStyleSheet("""
+            QPushButton {
+                background-color: #0061A8;
+                color: white;
+                border: none;
+                border-radius: 7px;
+                font-weight: bold;
+                padding: 8px;
+            }
+            QPushButton:hover {
+                background-color: #0077CC;
+            }
+            QPushButton:disabled {
+                background-color: #CBD5E1;
+                color: #64748B;
+            }
+        """)
+
         self.btn_iniciar.clicked.connect(self.iniciar_camara)
         self.btn_capturar.clicked.connect(self.capturar_rostro)
         self.btn_detener.clicked.connect(self.detener_camara)
         self.btn_procesar.clicked.connect(self.procesar_registro_facial)
+        self.btn_respaldar.clicked.connect(self.iniciar_respaldo_dropbox)
         self.btn_volver.clicked.connect(self.volver)
 
         for boton in lista_botones:
             botones.addWidget(boton)
+
+        acciones_respaldo = QHBoxLayout()
+        acciones_respaldo.addStretch()
+        self.btn_respaldar.setMinimumHeight(38)
+        self.btn_respaldar.setMinimumWidth(210)
+        acciones_respaldo.addWidget(self.btn_respaldar)
+        acciones_respaldo.addStretch()
 
         layout.addWidget(titulo)
         layout.addWidget(self.lbl_maestro)
@@ -282,6 +345,7 @@ class VisRostros(QWidget):
         layout.addWidget(self.lbl_estado)
         layout.addWidget(self.lbl_contador)
         layout.addLayout(botones)
+        layout.addLayout(acciones_respaldo)
 
         self.actualizar_estado_botones()
 
@@ -310,11 +374,13 @@ class VisRostros(QWidget):
     def actualizar_estado_botones(self):
 
         autorizado = self.chk_autorizacion.isChecked()
+        puede_registrar = not self.maestro_ya_registrado
 
         cantidad = self.cantidad_fotografias
 
         self.btn_iniciar.setEnabled(
-            autorizado
+            puede_registrar
+            and autorizado
             and self.camara is None
             and cantidad < self.MAX_FOTOGRAFIAS
             and not self.procesando
@@ -322,7 +388,8 @@ class VisRostros(QWidget):
         )
 
         self.btn_capturar.setEnabled(
-            autorizado
+            puede_registrar
+            and autorizado
             and self.camara is not None
             and len(self.rostros_actuales) == 1
             and cantidad < self.MAX_FOTOGRAFIAS
@@ -334,11 +401,19 @@ class VisRostros(QWidget):
         )
 
         self.btn_procesar.setEnabled(
-            autorizado
+            puede_registrar
+            and autorizado
             and cantidad == self.MAX_FOTOGRAFIAS
             and self.camara is None
             and not self.procesando
             and not self.registro_completado
+        )
+
+        self.btn_respaldar.setEnabled(
+            autorizado
+            and cantidad > 0
+            and not self.procesando
+            and not self.respaldo_en_curso
         )
 
     # =====================================
@@ -346,6 +421,14 @@ class VisRostros(QWidget):
     # =====================================
 
     def iniciar_camara(self):
+
+        if self.maestro_ya_registrado:
+            QMessageBox.information(
+                self,
+                "Rostro ya registrado",
+                "Este maestro ya tiene su rostro registrado. No es necesario volver a capturarlo."
+            )
+            return
 
         if not self.chk_autorizacion.isChecked():
             QMessageBox.warning(
@@ -506,6 +589,14 @@ class VisRostros(QWidget):
 
     def capturar_rostro(self):
 
+        if self.maestro_ya_registrado:
+            QMessageBox.information(
+                self,
+                "Rostro ya registrado",
+                "No se pueden agregar nuevas fotografías a un registro facial existente."
+            )
+            return
+
         if not self.chk_autorizacion.isChecked():
             return
 
@@ -595,6 +686,14 @@ class VisRostros(QWidget):
 
     def procesar_registro_facial(self):
 
+        if self.maestro_ya_registrado:
+            QMessageBox.information(
+                self,
+                "Rostro ya registrado",
+                "Este maestro ya tiene vectores faciales guardados. No se procesará de nuevo."
+            )
+            return
+
         if not self.chk_autorizacion.isChecked():
             return
 
@@ -633,11 +732,14 @@ class VisRostros(QWidget):
             "Procesando registro facial..."
         )
 
+        respaldo_automatico = False
+
         try:
 
             resultado = generar_embeddings_maestro(
                 self.maestro["id"]
             )
+            invalidar_cache_reconocimiento()
 
             procesadas = resultado.get(
                 "fotografias_procesadas", 0
@@ -657,6 +759,10 @@ class VisRostros(QWidget):
                 return
 
             self.registro_completado = True
+            registrar_cambio(
+                "REGISTRAR ROSTRO", "Maestro", self.maestro.get("id"),
+                f"Se procesaron {procesadas} fotografías"
+            )
 
             self.lbl_estado.setText(
                 "¡Registro facial completado!"
@@ -670,6 +776,8 @@ class VisRostros(QWidget):
                 f"Fotografías procesadas: {procesadas}"
             )
 
+            respaldo_automatico = True
+
         except Exception as error:
 
             QMessageBox.critical(
@@ -682,6 +790,78 @@ class VisRostros(QWidget):
 
             self.procesando = False
             self.actualizar_estado_botones()
+
+        if respaldo_automatico:
+            self.iniciar_respaldo_dropbox()
+
+    # =====================================
+    # RESPALDO PRIVADO EN DROPBOX
+    # =====================================
+
+    def iniciar_respaldo_dropbox(self):
+
+        if not self.chk_autorizacion.isChecked():
+            QMessageBox.warning(
+                self,
+                "Autorización necesaria",
+                "Confirma que el docente autorizó el respaldo de sus fotos."
+            )
+            return
+
+        if self.respaldo_en_curso:
+            return
+
+        if self.cantidad_fotografias <= 0:
+            QMessageBox.information(
+                self,
+                "Sin fotografías",
+                "Todavía no hay fotografías para respaldar."
+            )
+            return
+
+        self.respaldo_en_curso = True
+        self.btn_volver.setEnabled(False)
+        self.actualizar_estado_botones()
+        self.lbl_estado.setText(
+            "Respaldando fotos en Dropbox; la primera vez se abrirá el navegador..."
+        )
+
+        self.trabajador_dropbox = TrabajadorRespaldoDropbox(
+            self.maestro["id"]
+        )
+        self.trabajador_dropbox.terminado.connect(
+            self.respaldo_dropbox_terminado
+        )
+        _TRABAJADORES_DROPBOX.add(self.trabajador_dropbox)
+        self.trabajador_dropbox.finished.connect(
+            lambda trabajador=self.trabajador_dropbox:
+                _TRABAJADORES_DROPBOX.discard(trabajador)
+        )
+        self.trabajador_dropbox.start()
+
+    def respaldo_dropbox_terminado(self, correcto, mensaje):
+
+        self.respaldo_en_curso = False
+        self.btn_volver.setEnabled(True)
+        self.actualizar_estado_botones()
+
+        if correcto:
+            self.lbl_estado.setText(
+                mensaje + " Las copias locales se conservaron."
+            )
+            return
+
+        self.lbl_estado.setText(
+            "No se pudo respaldar en Dropbox. Las fotos siguen en esta computadora."
+        )
+        if self.isVisible():
+            QMessageBox.warning(
+                self,
+                "Respaldo de Dropbox pendiente",
+                f"{mensaje}\n\n"
+                "Las fotos y el registro facial siguen guardados localmente. "
+                "Puedes volver a intentar el respaldo."
+            )
 
     # =====================================
     # DETENER CÁMARA
@@ -711,6 +891,9 @@ class VisRostros(QWidget):
     # =====================================
 
     def volver(self):
+
+        if self.respaldo_en_curso:
+            return
 
         self.detener_camara()
         self.volver_solicitado.emit()
